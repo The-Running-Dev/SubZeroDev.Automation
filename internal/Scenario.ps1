@@ -1,0 +1,119 @@
+function Resolve-ScenarioFile([string]$root, [string]$relative) {
+    if (-not $relative -or [IO.Path]::IsPathRooted($relative)) { throw "Expected a scenario-relative file, got '$relative'." }
+    $full = [IO.Path]::GetFullPath($relative, $root)
+    if (-not $full.StartsWith($root.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Input '$relative' must be inside the scenario directory."
+    }
+    $file = Get-Item -LiteralPath $full
+    if ($file.PSIsContainer) { throw "Expected a file at '$relative'." }
+    $file.FullName
+}
+
+function Read-Scenario([string]$path) {
+    $file = Get-Item -LiteralPath $path
+    $data = Import-PowerShellDataFile -LiteralPath $file.FullName
+    if ($data.SchemaVersion -ne 1 -or $data.Name -isnot [string] -or -not $data.Name.Trim() -or -not $data.Steps) {
+        throw 'A scenario requires SchemaVersion = 1, Name, and at least one step.'
+    }
+    $packages = @{}
+    if ($data.ContainsKey('Packages')) {
+        foreach ($key in $data.Packages.Keys) {
+            if ($key -notmatch '^[A-Za-z0-9_-]{1,40}$') { throw "Invalid package name '$key'." }
+            $packages[$key] = Resolve-ScenarioFile $file.DirectoryName $data.Packages[$key]
+        }
+    }
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $steps = foreach ($raw in $data.Steps) {
+        if ($raw -isnot [hashtable] -or $raw.Id -isnot [string] -or $raw.Id -notmatch '^[A-Za-z0-9_-]{1,40}$' -or -not $ids.Add($raw.Id)) {
+            throw 'Each step needs a unique Id with up to 40 letters, digits, underscores or hyphens.'
+        }
+        $id = $raw.Id
+        foreach ($key in $raw.Keys) {
+            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons') {
+                throw "Step '$id' contains unknown field '$key'."
+            }
+        }
+        $account = $raw['Account']
+        $integrity = $raw['Integrity'] ?? 'Limited'
+        $action = $raw['Action']
+        $package = $raw['Package']
+        $answers = @($raw['PromptAnswers'] ?? @())
+        $timeout = $raw['TimeoutSeconds'] ?? 300
+        $promptWait = $raw['PromptWaitSeconds'] ?? 15
+        if ($account -cnotin 'Administrator','Standard' -or $integrity -cnotin 'Limited','Elevated') { throw "Invalid account or integrity in '$id'." }
+        if ($action -cnotin 'InstallMsi','UninstallMsi','RunPackage','AssertMsi','Script') { throw "Unknown action in '$id'." }
+        if ($timeout -isnot [int] -or $timeout -lt 1 -or $timeout -gt 7200) { throw "Invalid timeout in '$id'." }
+        if ($promptWait -isnot [int] -or $promptWait -lt 0 -or $promptWait -gt 120) { throw "Invalid prompt wait in '$id'." }
+        foreach ($answer in $answers) {
+            if ($answer -cnotin 'Yes','No','Cancel','Credential') { throw "Invalid prompt answer '$answer' in '$id'." }
+        }
+        if ($account -eq 'Standard' -and $integrity -eq 'Elevated' -and ($answers.Count -eq 0 -or $answers[0] -ne 'Credential')) {
+            throw "Step '$id' needs Credential as its first prompt answer."
+        }
+        if ($package -or $action -in 'InstallMsi','RunPackage') {
+            if (-not $package -or -not $packages.ContainsKey($package)) { throw "Missing or unknown package in '$id'." }
+            $requiredExtension = if ($action -eq 'InstallMsi') { '.msi' } else { '.exe' }
+            if ($action -in 'AssertMsi','UninstallMsi') { $requiredExtension = '.msi' }
+            if ($action -ne 'Script' -and [IO.Path]::GetExtension($packages[$package]) -ne $requiredExtension) {
+                throw "Step '$id' requires a $requiredExtension input."
+            }
+        }
+        if ($action -in 'AssertMsi','UninstallMsi') {
+            if ($raw['ProductCode'] -and $package) { throw "Specify either ProductCode or Package in step '$id'." }
+            if (-not $package -and $raw['ProductCode'] -notmatch '^\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}$') {
+                throw "Step '$id' needs either a braced MSI product code or a named MSI Package."
+            }
+        }
+        if ($action -eq 'AssertMsi' -and $raw['Context'] -cnotin 'Machine','User','Absent') { throw "Invalid MSI context in '$id'." }
+        $buttons = @($raw['WizardButtons'] ?? @())
+        if ($buttons.Count -and $action -notin 'InstallMsi','UninstallMsi') { throw "WizardButtons in '$id' require an MSI step." }
+        if ($buttons.Count -and $account -eq 'Standard' -and $integrity -eq 'Elevated') { throw "WizardButtons in '$id' require a task running directly as the interactive account." }
+        foreach ($button in $buttons) {
+            if ($button -isnot [string] -or -not $button.Trim()) { throw "Empty MSI wizard button in '$id'." }
+        }
+        $hook = if ($raw['Script']) { Resolve-ScenarioFile $file.DirectoryName $raw['Script'] }
+        if (($action -eq 'Script' -and -not $hook) -or ($hook -and [IO.Path]::GetExtension($hook) -ne '.ps1')) { throw "Step '$id' needs a valid PowerShell hook." }
+        $exitCodes = @($raw['ExpectedExitCodes'] ?? @(0))
+        if (-not $exitCodes.Count -or @($exitCodes | Where-Object { $_ -isnot [int] }).Count) { throw "Invalid expected exit codes in '$id'." }
+        $search = $raw['LaunchSearch']
+        if ($search -and ($search -isnot [string] -or $search -notmatch '^[\x20-\x7e]{1,100}$')) { throw "LaunchSearch in '$id' must be printable ASCII." }
+        if ($raw['Arguments'] -and $raw['Arguments'] -isnot [string]) { throw "Arguments in '$id' must be an explicit Windows command-line string." }
+        [pscustomobject]@{
+            Id = $id; Account = $account; Integrity = $integrity; Action = $action
+            Package = if ($package) { "$package\$([IO.Path]::GetFileName($packages[$package]))" }
+            Arguments = $raw['Arguments']; ExpectedExitCodes = $exitCodes; PromptAnswers = $answers
+            TimeoutSeconds = $timeout; PromptWaitSeconds = $promptWait; Script = $hook
+            ProductCode = $raw['ProductCode']; Context = $raw['Context']; InstallPath = $raw['InstallPath']; LaunchSearch = $search
+            WizardButtons = $buttons
+        }
+    }
+    [pscustomobject]@{ Name = $data.Name; Path = $file.FullName; Packages = $packages; Steps = @($steps) }
+}
+
+function Get-PromptDecision($answers, [int]$index) {
+    if ($index -ge @($answers).Count) { return [pscustomobject]@{ Answer = 'Cancel'; Expected = $false } }
+    [pscustomobject]@{ Answer = $answers[$index]; Expected = $true }
+}
+
+function Write-EvidenceArchive([string]$directory, [string]$destination, [string[]]$names) {
+    $partial = "$destination.partial"
+    try {
+        $zip = [IO.Compression.ZipFile]::Open($partial, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($name in $names) {
+                $path = Join-Path $directory $name
+                if (-not (Test-Path -LiteralPath $path)) { continue }
+                $items = if (Test-Path -LiteralPath $path -PathType Container) {
+                    Get-ChildItem -LiteralPath $path -File -Recurse
+                } else { Get-Item -LiteralPath $path }
+                foreach ($item in $items) {
+                    $entry = [IO.Path]::GetRelativePath($directory, $item.FullName).Replace('\', '/')
+                    $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.FullName, $entry)
+                }
+            }
+        } finally { $zip.Dispose() }
+        Move-Item -LiteralPath $partial -Destination $destination -ErrorAction Stop
+    } finally {
+        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+    }
+}

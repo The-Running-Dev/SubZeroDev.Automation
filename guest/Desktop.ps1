@@ -1,0 +1,51 @@
+function Wait-AppWindow([string]$ProcessName, [int]$TimeoutSeconds = 30, [int[]]$ExcludeProcessIds = @()) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $desktop = (Get-Process -Id $PID).SessionId
+    do {
+        $windows = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -eq $ProcessName -and $_.SessionId -eq $desktop -and $_.MainWindowHandle -ne 0 -and $_.Id -notin $ExcludeProcessIds
+        })
+        if ($windows.Count -gt 1) { throw "Multiple windows match '$ProcessName'." }
+        if ($windows.Count -eq 1) { return $windows[0] }
+        Start-Sleep -Milliseconds 250
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw "No matching '$ProcessName' window appeared."
+}
+
+function Find-AppControl([IntPtr]$WindowHandle, [string]$AutomationId, [string]$Name, [int]$TimeoutSeconds = 15) {
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $automation = [Windows.Automation.AutomationElement]
+    $root = $automation::FromHandle($WindowHandle)
+    if (-not $AutomationId -and -not $Name) { throw 'Specify an AutomationId or exact Name.' }
+    $selectors = @(
+        if ($AutomationId) { [Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty,$AutomationId) }
+        if ($Name) { [Windows.Automation.PropertyCondition]::new($automation::NameProperty,$Name) }
+    )
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        foreach ($selector in $selectors) {
+            $matches = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$selector)
+            if ($matches.Count -gt 1) { throw 'The selector is ambiguous within the app window.' }
+            if ($matches.Count -eq 1) { return $matches[0] }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw "Control was not found (AutomationId '$AutomationId', Name '$Name')."
+}
+
+function Invoke-AppControl($Control) {
+    if (-not $Control.Current.IsEnabled) { throw 'The selected control is disabled.' }
+    $Control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Save-DesktopScreenshot([string]$Path) {
+    Add-Type -AssemblyName System.Drawing,System.Windows.Forms
+    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+    $image = [Drawing.Bitmap]::new($screen.Width,$screen.Height)
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($image)
+        try { $graphics.CopyFromScreen($screen.Left,$screen.Top,0,0,$image.Size) }
+        finally { $graphics.Dispose() }
+        $image.Save($Path,[Drawing.Imaging.ImageFormat]::Png)
+    } finally { $image.Dispose() }
+}
