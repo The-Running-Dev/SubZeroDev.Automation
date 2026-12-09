@@ -1,0 +1,121 @@
+# App Scenarios and Hooks
+
+[Back to the README](../README.md)
+
+Put `windows-vm.json` at the app repository root and invoke the shared runner from that directory. Use `-ScenarioPath` to select a different file for a separate account, install scope, or upgrade. Package and hook paths are relative to the selected scenario file and must stay within its directory. If you keep the scenario in a subdirectory, stage its inputs under that subdirectory. Existing `.psd1` scenarios work through `-ScenarioPath`.
+
+## Scenario Fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `SchemaVersion` | Yes | `1` |
+| `Name` | Yes | Display name used in the run manifest |
+| `Steps` | Yes | Ordered list of at least one step. The runner stops at the first failed step |
+| `Packages` | When a step uses a package | Object mapping a name to a local file, such as `candidate` to `artifacts/candidate.msi`. Names may use up to 40 letters, digits, underscores or hyphens |
+| `Variables` | No | App-specific values and nested objects available to hooks through `$Context.Variables`. Keep credentials out of these values |
+
+### Step Fields
+
+| Field | Default or requirement | Meaning |
+|---|---|---|
+| `Id` | Required | Unique step ID with up to 40 letters, digits, underscores or hyphens. Used in evidence paths |
+| `Account` | Required | `Administrator` or `Standard` guest account |
+| `Action` | Required | `InstallMsi`, `UninstallMsi`, `RunPackage`, `AssertMsi`, or `Script` |
+| `Integrity` | `Limited` | `Limited` or `Elevated`. For a standard-user elevated step, list `Credential` as the first expected prompt. The guest worker checks the resulting administrator SID and elevated token |
+| `Package` | Required for `InstallMsi` and `RunPackage` | A key from `Packages`. Can also supply the product code source for `UninstallMsi` or `AssertMsi` |
+| `Arguments` | Unset | A Windows command-line string for MSI or EXE execution. Supply installer switches and quote values containing spaces |
+| `ExpectedExitCodes` | `[0]` | Allowed signed 32-bit process exit codes for install, uninstall, or EXE execution. Other codes fail the step |
+| `PromptAnswers` | `[]` | Ordered list of expected UAC responses. Values are `Yes`, `No`, `Cancel` and `Credential`. Extra or missing prompts fail the step |
+| `TimeoutSeconds` | `300` | Step timeout, from 1 to 7,200 seconds |
+| `PromptWaitSeconds` | `15` | Time to allow for missing expected prompts after the task finishes, from 0 to 120 seconds, within the step timeout |
+| `ProductCode` | Required for `UninstallMsi` or `AssertMsi` when `Package` is omitted | Braced MSI product GUID. Supply either this field or `Package` for these actions |
+| `Context` | Required for `AssertMsi` | Expected registration context, `User`, `Machine`, or `Absent`. The query checks the executing user's and machine's MSI contexts |
+| `InstallPath` | Unset | Optional path check for `AssertMsi`. Expands guest environment variables. Expects the path to be absent when `Context` is `Absent` |
+| `Script` | Required for `Script` action; optional otherwise | Relative path to an app-owned `.ps1` hook. When paired with a built-in action, the hook runs after that action's checks |
+| `LaunchSearch` | Unset | Printable ASCII Start-menu search string, up to 100 characters. Pair it with a hook that waits for the application window |
+| `WizardButtons` | `[]` | Ordered MSI button labels, with access-key ampersands omitted. Supported for MSI install and uninstall steps running directly under the selected account. The driver requires one enabled match for each label |
+
+### Actions
+
+| Action | Behavior |
+|---|---|
+| `InstallMsi` | Runs `msiexec /i` for the MSI in `Package` and captures a verbose log |
+| `UninstallMsi` | Runs `msiexec /x` for the product identified by `ProductCode` or the MSI in `Package` and captures a verbose log |
+| `RunPackage` | Runs the EXE in `Package` and waits for that process to exit. If a bootstrapper starts another process, use a hook to verify that installation actually completed |
+| `AssertMsi` | Checks registered installation context, and checks guest path presence when `InstallPath` is set |
+| `Script` | Runs the specified hook and uses a thrown error as a failed assertion |
+
+The host captures the screen before answering each tracked elevation prompt. If an extra prompt appears, the host attempts to cancel it and marks the step failed. For a declined install, pair the expected installer exit code and prompt with a subsequent `AssertMsi` step to verify that the product is absent.
+
+## Example Per-User Install and Launch
+
+```json
+{
+  "SchemaVersion": 1,
+  "Name": "Per-user install and launch",
+  "Packages": { "candidate": "artifacts/candidate.msi" },
+  "Variables": { "ProcessName": "MyApp" },
+  "Steps": [
+    {
+      "Id": "install",
+      "Account": "Standard",
+      "Action": "InstallMsi",
+      "Package": "candidate",
+      "Arguments": "ALLUSERS=2 MSIINSTALLPERUSER=1 /qb",
+      "PromptAnswers": [],
+      "ExpectedExitCodes": [0]
+    },
+    {
+      "Id": "registered",
+      "Account": "Standard",
+      "Action": "AssertMsi",
+      "Package": "candidate",
+      "Context": "User",
+      "InstallPath": "%LOCALAPPDATA%\\Vendor\\MyApp\\MyApp.exe"
+    },
+    {
+      "Id": "launch",
+      "Account": "Standard",
+      "Action": "Script",
+      "LaunchSearch": "My App",
+      "Script": "automation/assert-launch.ps1"
+    }
+  ]
+}
+```
+
+The command-line properties and installed path in this example depend on the app's MSI. Use the actual path and scope switches your installer supports.
+
+## Write an App Hook
+
+Hooks run in Windows PowerShell 5.1 under the step's account and token. Accept `-Context`, throw on failed assertions, and return small JSON-compatible objects for observations. Write logs and screenshots to `$Context.OutputPath`. Let the guest worker handle the exit code and result file.
+
+| Context property | Value |
+|---|---|
+| `Variables` | Scenario-level app variables |
+| `Step` | Normalized configuration for the current step |
+| `OutputPath` | Writable guest evidence directory for this step |
+| `PackagePath` | Staged guest path for the current step's selected package, when applicable |
+| `PackagesDirectory` | Guest root containing staged inputs in `<package-name>/<filename>` subpaths |
+
+For the example above, create `automation/assert-launch.ps1`.
+
+```powershell
+param([Parameter(Mandatory)]$Context)
+
+$window = Wait-AppWindow -ProcessName $Context.Variables.ProcessName -TimeoutSeconds 30
+Save-DesktopScreenshot -Path (Join-Path $Context.OutputPath 'launched.png')
+[pscustomobject]@{ ProcessName = $window.ProcessName; Title = $window.MainWindowTitle }
+```
+
+See [the desktop helpers](../guest/Desktop.ps1) for `Wait-AppWindow`, `Find-AppControl`, `Invoke-AppControl`, and `Save-DesktopScreenshot`. Stage companion scripts or fixtures as named packages so the hook can find them inside the VM.
+
+## Apply the Pattern Across Apps
+
+| App | Keep in the app repository |
+|---|---|
+| Cleaner | Machine-wide and per-user MSI scenarios, expected prompt sequences, banner and cleanup assertions |
+| HallowMoon | Installer or portable bundle, a smoke launch check, and game-specific assertions |
+| FileManager | Baseline and candidate packages, clean-install and upgrade scenarios, and service recovery and persistence checks |
+
+Use the [included smoke scenario](../examples/windows-vm.json) to qualify a fixture before introducing app-specific steps.
