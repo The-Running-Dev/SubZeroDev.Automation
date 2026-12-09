@@ -24,7 +24,7 @@ Get-VM
 4. Sign in once as each account using the basic Hyper-V console, wait for the desktop and Start menu to finish initializing, and dismiss first-sign-in screens. Run the fixture with a single interactive desktop. Sign out of any RDP sessions, and keep the keyboard and mouse clear during a run.
 5. Add any OS prerequisites that belong in the fixture. Leave the app under test absent for a clean install scenario. To test upgrades, use the clean fixture and install the baseline in the scenario, or deliberately create a separate checkpoint whose baseline state matches the test.
 
-Windows setup, initial account creation, and checkpoint creation are fixture preparation steps. The runner restores the supplied checkpoint at the start of each run.
+Use these steps for an existing VM. To build a dedicated fixture automatically from a Windows ISO, use the [fixture builder](#build-a-fixture-from-an-iso). The runner restores the supplied checkpoint at the start of each run.
 
 ## Check PowerShell Direct and Create the Checkpoint
 
@@ -68,3 +68,39 @@ From the shared runner checkout, use the same host shell and guest credentials. 
 Open `vm-results/<run-id>/run.json` and check for `Status: Passed` and both step results. The two desktop screenshots are under the Administrator and Standard folders in `guest-evidence`. See [results and troubleshooting](results.md) if either step fails.
 
 For unattended runs, supply guest credentials from the host runner's secret store. On Windows, a credential exported with `Export-Clixml` can also be imported by the same Windows identity on the same host. Keep credential files outside the app repository and its evidence directory. [Windows credential export behavior](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/export-clixml)
+
+## Build a Fixture From an ISO
+
+Run `New-VmFixture.ps1` in an elevated PowerShell 7.6+ shell on the Hyper-V host. Use an x64 Windows 11 ISO containing the en-US edition you select, an existing host directory for the new fixture files, and a VM name that has never been used there.
+
+```powershell
+./New-VmFixture.ps1 -VMName AppFixture01 -IsoPath 'C:\Images\Windows11.iso' `
+    -FixtureDirectory 'C:\VmFixtures' -AdminCredential $admin -StandardCredential $standard
+```
+
+| Parameter | Default or requirement |
+|---|---|
+| `-VMName` | Required. New VM and computer name starting with a letter, up to 15 letters, digits or hyphens |
+| `-IsoPath` | Required. Existing Windows 11 x64 installation ISO |
+| `-FixtureDirectory` | Required. Existing parent directory on the host. A new named subdirectory holds the fixture |
+| `-AdminCredential` | Required. New guest-local administrator and password |
+| `-StandardCredential` | Required. Distinct guest-local standard user and password |
+| `-Edition` | `Windows 11 Pro`. Image name from the ISO |
+| `-Checkpoint` | `clean`. Name of the initial offline checkpoint |
+| `-SwitchName` | Optional existing Hyper-V virtual switch. Omit for a disconnected fixture |
+| `-MemoryGiB`, `-DiskGiB`, `-Processors` | `8`, `96`, and `4` |
+| `-WhatIf` | Check inputs and show the planned creation without staging the ISO or creating a VM |
+
+The builder creates and partitions a fresh VHDX, applies the Windows image, enables Secure Boot and vTPM, and lets Windows process a local-account answer file. It completes both desktop sign-ins, clears the answer file from the guest, and shuts down before taking the checkpoint. `fixture.json` records the ISO hash, image index, and installed Windows build. ISO and first-boot behavior vary by Windows build. If provisioning stops, inspect the fixture and its answer-file copies before reuse or export. The answer file contains disposable guest test passwords until cleanup. [Windows Unattend local accounts](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount)
+
+## Qualify a Fixture
+
+Start the dedicated fixture so the read-only preflight can verify PowerShell Direct and the guest accounts. The qualification command then runs the two-account smoke scenario and a deliberate missing-file failure from the checkpoint. Both must produce evidence, and the negative control must fail on the intended assertion.
+
+```powershell
+Start-VM -Name AppFixture01
+./Test-VmFixture.ps1 -VMName AppFixture01 -AdminCredential $admin `
+    -StandardCredential $standard -DisposableVm
+```
+
+Add `-AppScenario` with one or more app scenario paths to execute actual package checks on the same fixture after qualification. Run Cleaner's machine install and standard-user install as separate scenarios. Each invocation restores the checkpoint, including when a previous run is still in the guest. Use a separate fixture for qualification whenever another test or operator is using a VM.

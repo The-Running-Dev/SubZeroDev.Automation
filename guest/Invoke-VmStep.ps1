@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $result = [ordered]@{
     StepId = $StepId; Status = 'Failed'; NativeExitCode = $null; Error = $null
-    AccountSid = $null; SessionId = $null; Elevated = $null; Observations = $null
+    AccountSid = $null; SessionId = $null; Elevated = $null; Observations = $null; AssertionFailed = $false
 }
 $transcribing = $false
 try {
@@ -63,8 +63,12 @@ try {
             $observed = @($products | ForEach-Object Context)
             $result.Observations = @{ ProductCode = $productCode; Contexts = $observed }
             if ($step.Context -eq 'Absent') {
-                if ($observed.Count) { throw "Product $productCode is present in context(s): $($observed -join ', ')." }
+                if ($observed.Count) {
+                    $result.AssertionFailed = $true
+                    throw "Product $productCode is present in context(s): $($observed -join ', ')."
+                }
             } elseif ($observed.Count -ne 1 -or $observed[0] -ne $step.Context) {
+                $result.AssertionFailed = $true
                 throw "Expected $($step.Context) context for $productCode, observed: $($observed -join ', ')."
             }
             if ($step.InstallPath) {
@@ -72,13 +76,32 @@ try {
                 $present = Test-Path -LiteralPath $path
                 $result.Observations.Path = $path
                 $result.Observations.PathPresent = $present
-                if ($present -ne ($step.Context -ne 'Absent')) { throw "Unexpected install path state at '$path'." }
+                if ($present -ne ($step.Context -ne 'Absent')) {
+                    $result.AssertionFailed = $true
+                    throw "Unexpected install path state at '$path'."
+                }
             }
         }
     }
     $result.NativeExitCode = $nativeExit
     if ($step.Action -in 'InstallMsi','UninstallMsi','RunPackage' -and $nativeExit -notin @($step.ExpectedExitCodes)) {
+        $result.AssertionFailed = $true
         throw "Expected native exit code $($step.ExpectedExitCodes -join ' or '), got $nativeExit."
+    }
+    if ($step.PSObject.Properties['Assertions'] -and $step.Assertions.Count) {
+        . (Join-Path $PSScriptRoot 'StateAssertions.ps1')
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $checks = @(foreach ($check in $step.Assertions) { Measure-GuestAssertion $check $step.Desktop })
+            $failed = @($checks | Where-Object { -not $_.Passed })
+            if (-not $failed.Count -or $timer.Elapsed.TotalSeconds -ge $step.AssertionWaitSeconds) { break }
+            Start-Sleep -Milliseconds 250
+        } while ($true)
+        $result.Assertions = $checks
+        if ($failed.Count) {
+            $result.AssertionFailed = -not $failed[0].Error
+            throw "State assertion failed: $($failed[0].Type) '$($failed[0].Target)'. See the assertion results."
+        }
     }
     if ($step.Hook) {
         . (Join-Path $PSScriptRoot 'Desktop.ps1')

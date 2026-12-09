@@ -1,40 +1,18 @@
-function Open-GuestSession([guid]$id, [pscredential]$credential) {
+function Open-GuestSession([guid]$id, [pscredential]$credential, [int]$timeoutSeconds = 300) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         try { return New-PSSession -VMId $id -Credential $credential }
         catch {
-            if ($timer.Elapsed.TotalMinutes -ge 5) { throw }
+            if ($timer.Elapsed.TotalSeconds -ge $timeoutSeconds) { throw }
             Start-Sleep -Seconds 5
         }
     } while ($true)
 }
 
-function Initialize-GuestRun($session, [string]$root, [string]$admin, [string]$standard) {
-    Invoke-Command -Session $session -ArgumentList $root,$admin,$standard -ScriptBlock {
-        param($root,$admin,$standard)
+function Initialize-GuestRun($session, [string]$root, [hashtable]$accounts) {
+    Invoke-Command -Session $session -ArgumentList $root,$accounts -ScriptBlock {
+        param($root,$accounts)
         $ErrorActionPreference = 'Stop'
-        $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        $logon = Get-ItemProperty $winlogon
-        if ($logon.AutoAdminLogon -eq '1' -or $logon.PSObject.Properties['DefaultPassword']) {
-            throw 'The checkpoint already has automatic sign-in or a saved Winlogon password.'
-        }
-        $uac = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-        if ($uac.EnableLUA -ne 1 -or $uac.PromptOnSecureDesktop -ne 1 -or $uac.ConsentPromptBehaviorAdmin -ne 5 -or $uac.ConsentPromptBehaviorUser -ne 3) {
-            throw 'The fixture requires the default Windows UAC prompts on the secure desktop.'
-        }
-        $adminGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-        $admins = @(Get-LocalGroupMember -SID $adminGroup | ForEach-Object { $_.SID.Value })
-        $accounts = @{}
-        foreach ($role in 'Administrator','Standard') {
-            $name = if ($role -eq 'Administrator') { $admin } else { $standard }
-            if (-not $name) { continue }
-            $user = Get-LocalUser -Name $name
-            if (-not $user.Enabled -or $user.SID.Value.EndsWith('-500')) { throw "Invalid fixture account '$name'." }
-            if (($admins -contains $user.SID.Value) -ne ($role -eq 'Administrator')) {
-                throw "Fixture account '$name' has the wrong Administrators group membership."
-            }
-            $accounts[$role] = @{ Name = $user.Name; Sid = $user.SID.Value }
-        }
         function Protect-Folder([string]$path, [string]$sid, [string]$rights) {
             $null = New-Item -ItemType Directory -Path $path -Force
             $acl = Get-Acl -LiteralPath $path
@@ -60,7 +38,6 @@ function Initialize-GuestRun($session, [string]$root, [string]$admin, [string]$s
         foreach ($role in $accounts.Keys) {
             Protect-Folder "$root\output\$role" $accounts[$role].Sid 'Modify'
         }
-        $accounts
     }
 }
 
@@ -77,11 +54,21 @@ function Confirm-GuestInputs($session, [string]$root, $hashes) {
 function Get-GuestDesktop($session, [string]$sid) {
     Invoke-Command -Session $session -ArgumentList $sid -ScriptBlock {
         param($sid)
+        if (-not ('AutomationConsole' -as [type])) {
+            Add-Type @'
+using System.Runtime.InteropServices;
+public static class AutomationConsole {
+    [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
+}
+'@
+        }
+        $console = [AutomationConsole]::WTSGetActiveConsoleSessionId()
+        if ($console -eq [uint32]::MaxValue) { return }
         $shells = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId>0")
         # A fixture uses the Hyper-V console, with one active desktop. An RDP
         # session or fast user switching can otherwise send input to the wrong desktop.
         $windows = @($shells.SessionId | Sort-Object -Unique)
-        if ($windows.Count -ne 1) { return }
+        if ($windows.Count -ne 1 -or $windows[0] -ne $console) { return }
         foreach ($shell in $shells) {
             $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid
             if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) {
@@ -206,6 +193,8 @@ function Get-GuestStepState($session, [string]$task, [int]$desktop, [string]$out
         [pscustomobject]@{
             Done = $t.State -notin 'Running','Queued' -and $info.LastTaskResult -notin 267009,267011
             Code = $info.LastTaskResult; Prompts = $prompts; Ready = Test-Path -LiteralPath "$output\ready"
+            StartMenuReady = Test-Path -LiteralPath "$output\start-open"
+            SearchReady = Test-Path -LiteralPath "$output\search-open"
         }
     }
 }
@@ -296,13 +285,27 @@ function Show-BackgroundPrompt($session, $vm, [string]$task, [string]$root, [str
                     $mouse = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_SyntheticMouse
                     $null = Invoke-VirtualMethod $mouse SetAbsolutePosition @{ horizontalPosition = [int]$point.X; verticalPosition = [int]$point.Y }
                     $null = Invoke-VirtualMethod $mouse ClickButton @{ buttonIndex = [uint32]1 }
-                    Start-Sleep -Seconds 3
                 }
                 return
             }
             Start-Sleep -Milliseconds 400
         } while ($timer.Elapsed.TotalSeconds -lt 8)
     } finally { Stop-GuestTask $session $task }
+}
+
+function Wait-PromptFrame($session, $vm, [string]$task, [int]$desktop, [string]$output, [string]$prompt, [string]$path) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $previous = $null
+    do {
+        $state = Get-GuestStepState $session $task $desktop $output
+        if (@($state.Prompts).Count -ne 1 -or $state.Prompts[0] -ne $prompt) { throw 'The elevation prompt changed before input could be sent.' }
+        Save-VirtualScreen $vm $path
+        $hash = (Get-FileHash -LiteralPath $path).Hash
+        if ($hash -eq $previous) { return }
+        $previous = $hash
+        Start-Sleep -Milliseconds 450
+    } while ($timer.Elapsed.TotalSeconds -lt 10)
+    throw 'The elevation prompt did not reach a stable screen.'
 }
 
 function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$directory, $step, $account, $administrator, [int]$desktop, [pscredential]$admin, [System.Collections.IDictionary]$variables = @{}) {
@@ -325,7 +328,7 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
     $null = New-Item -ItemType Directory -Path $hostEvidence -Force
     $prompts = [Collections.Generic.List[object]]::new()
     $seen = [Collections.Generic.HashSet[string]]::new()
-    $result = [ordered]@{ Id = $step.Id; Account = $step.Account; Status = 'Failed'; TaskExitCode = $null; Guest = $null; Wizard = $null; Prompts = $null; Error = $null }
+    $result = [ordered]@{ Id = $step.Id; Account = $step.Account; Status = 'Failed'; FailureKind = 'Infrastructure'; TaskExitCode = $null; Guest = $null; Wizard = $null; Prompts = $null; Error = $null }
     $virtual = Get-VirtualComputer $id
     $command = "& '$root\input\guest\Invoke-VmStep.ps1' -Root '$root' -StepId '$($step.Id)' -OutputPath '$output'; " + 'exit $LASTEXITCODE'
     $level = 'Limited'
@@ -346,10 +349,15 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             $wizardCommand = "& '$root\input\guest\Invoke-MsiWizard.ps1' -StepData '$root\input\$($step.Id).json' -OutputPath '$output'; " + 'exit $LASTEXITCODE'
             Start-GuestTask $session "$name-wizard" $account.Name $level $wizardCommand ($step.TimeoutSeconds + 15)
         }
+        if ($step.LaunchSearch) {
+            $watchCommand = "& '$root\input\guest\Watch-StartMenu.ps1' -OutputPath '$output' -Desktop $desktop -TimeoutSeconds $($step.TimeoutSeconds)"
+            Start-GuestTask $session "$name-start" $account.Name Limited $watchCommand ($step.TimeoutSeconds + 15)
+        }
         Start-GuestTask $session $name $account.Name $level $command ($step.TimeoutSeconds + 15)
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $completed = $null
         $launched = -not $step.LaunchSearch
+        $launchPhase = 'Ready'
         $settled = $false
         while ($timer.Elapsed.TotalSeconds -lt $step.TimeoutSeconds) {
             $state = Get-GuestStepState $session $name $desktop $output
@@ -359,23 +367,34 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
                 $decision = Get-PromptDecision $step.PromptAnswers $prompts.Count
                 $ordinal = $prompts.Count + 1
                 $prompts.Add([ordered]@{ Ordinal = $ordinal; Answer = $decision.Answer; Expected = $decision.Expected })
-                Start-Sleep -Seconds 2
                 Show-BackgroundPrompt $session $virtual "$name-prompt" $root $output $account.Name $desktop
-                $state = Get-GuestStepState $session $name $desktop $output
-                if (@($state.Prompts).Count -ne 1 -or $state.Prompts[0] -ne $active[0]) { throw 'The prompt changed before input could be sent.' }
-                Save-VirtualScreen $virtual (Join-Path $hostEvidence "prompt-$ordinal.png")
+                Wait-PromptFrame $session $virtual $name $desktop $output $active[0] (Join-Path $hostEvidence "prompt-$ordinal.png")
                 Send-PromptAnswer $virtual $decision.Answer $admin
-                if (-not $decision.Expected) { throw "Unexpected elevation prompt $ordinal was cancelled." }
+                if (-not $decision.Expected) { $result.FailureKind = 'PromptMismatch'; throw "Unexpected elevation prompt $ordinal was cancelled." }
                 continue
             }
             if ($active.Count -eq 0 -and -not $launched -and $state.Ready -and -not $state.Done) {
-                Send-VirtualKeys $virtual @(0x11,0x1B)
-                Start-Sleep -Seconds 2
-                Send-VirtualText $virtual $step.LaunchSearch
-                Start-Sleep -Seconds 3
-                Send-VirtualKeys $virtual @(0x0D)
-                $launched = $true
-                continue
+                switch ($launchPhase) {
+                    'Ready' {
+                        Invoke-Command -Session $session -ArgumentList $output -ScriptBlock {
+                            param($path) New-Item -ItemType File -Path "$path\watch-start" -Force | Out-Null
+                        }
+                        Send-VirtualKeys $virtual @(0x11,0x1B)
+                        $launchPhase = 'Start'
+                    }
+                    'Start' {
+                        if ($state.StartMenuReady) {
+                            Send-VirtualText $virtual $step.LaunchSearch
+                            $launchPhase = 'Search'
+                        }
+                    }
+                    'Search' {
+                        if ($state.SearchReady) {
+                            Send-VirtualKeys $virtual @(0x0D)
+                            $launched = $true
+                        }
+                    }
+                }
             }
             if ($active.Count -eq 0 -and $state.Done) {
                 $result.TaskExitCode = $state.Code
@@ -385,13 +404,22 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             }
             Start-Sleep -Milliseconds 350
         }
-        if (-not $settled) { throw 'The interactive step timed out.' }
+        if (-not $settled) {
+            if (-not $launched) { throw "Start-menu launch timed out in the '$launchPhase' phase." }
+            throw 'The interactive step timed out.'
+        }
         if (-not $launched) { throw 'The task ended before its Start search ran.' }
-        if ($prompts.Count -ne $step.PromptAnswers.Count) { throw "Expected $($step.PromptAnswers.Count) prompts, observed $($prompts.Count)." }
+        if ($prompts.Count -ne $step.PromptAnswers.Count) {
+            $result.FailureKind = 'PromptMismatch'
+            throw "Expected $($step.PromptAnswers.Count) prompts, observed $($prompts.Count)."
+        }
         $result.Guest = Invoke-Command -Session $session -ArgumentList $output -ScriptBlock {
             param($path) Get-Content -LiteralPath "$path\result.json" -Raw -ErrorAction Stop | ConvertFrom-Json
         }
-        if ($result.TaskExitCode -ne 0 -or $result.Guest.Status -ne 'Passed') { throw "Guest action failed. Task exit: $($result.TaskExitCode). $($result.Guest.Error)" }
+        if ($result.TaskExitCode -ne 0 -or $result.Guest.Status -ne 'Passed') {
+            $result.FailureKind = if ($result.Guest.PSObject.Properties['AssertionFailed'] -and $result.Guest.AssertionFailed) { 'Assertion' } else { 'GuestFailure' }
+            throw "Guest action failed. Task exit: $($result.TaskExitCode). $($result.Guest.Error)"
+        }
         if ($step.WizardButtons.Count) {
             $wizardState = Get-GuestStepState $session "$name-wizard" $desktop $output
             $result.Wizard = Invoke-Command -Session $session -ArgumentList $output -ScriptBlock {
@@ -402,6 +430,7 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             }
         }
         $result.Status = 'Passed'
+        $result.FailureKind = $null
     } catch {
         $result.Error = $_.Exception.Message
         try { Save-VirtualScreen $virtual (Join-Path $hostEvidence 'failure.png') }
@@ -410,10 +439,14 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
         $result.Prompts = @($prompts.ToArray())
         try {
             try { Stop-GuestTask $session $name }
-            finally { if ($step.WizardButtons.Count) { Stop-GuestTask $session "$name-wizard" } }
+            finally {
+                try { if ($step.WizardButtons.Count) { Stop-GuestTask $session "$name-wizard" } }
+                finally { if ($step.LaunchSearch) { Stop-GuestTask $session "$name-start" } }
+            }
         }
         catch {
             $result.Status = 'Failed'
+            if (-not $result.FailureKind) { $result.FailureKind = 'Infrastructure' }
             $result.CleanupError = $_.Exception.Message
         }
         Write-Output ([pscustomobject]$result)

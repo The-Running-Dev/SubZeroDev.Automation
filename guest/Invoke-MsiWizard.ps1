@@ -12,6 +12,7 @@ try {
     $descendants = [Windows.Automation.TreeScope]::Descendants
     $all = [Windows.Automation.Condition]::TrueCondition
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $lastPage = $null
     foreach ($name in $step.WizardButtons) {
         $invoked = $false
         while ($timer.Elapsed.TotalSeconds -lt $step.TimeoutSeconds) {
@@ -19,20 +20,26 @@ try {
             if ($installers.Count) {
                 $buttons = @(foreach ($window in $root.FindAll($children,$all)) {
                     if ($window.Current.ProcessId -in $installers.Id) {
-                        foreach ($element in $window.FindAll($descendants,$all)) {
+                        $elements = @($window.FindAll($descendants,$all) | Where-Object { -not $_.Current.IsOffscreen })
+                        $page = (@("$($window.Current.NativeWindowHandle) $($window.Current.Name)") +
+                            @($elements | ForEach-Object { "$($_.Current.AutomationId) $($_.Current.Name) $($_.Current.IsEnabled)" })) -join '|'
+                        if ($page -eq $lastPage) { continue }
+                        foreach ($element in $elements) {
                             $current = $element.Current
                             if ($current.IsEnabled -and -not $current.IsOffscreen -and
                                 ($current.ClassName -eq 'Button' -or $current.ControlType -eq [Windows.Automation.ControlType]::Button) -and
-                                $current.Name.Replace('&','') -eq $name) { $element }
+                                $current.Name.Replace('&','') -eq $name) {
+                                [pscustomobject]@{ Element = $element; Page = $page }
+                            }
                         }
                     }
                 })
                 if ($buttons.Count -gt 1) { throw "Multiple enabled MSI buttons match '$name'." }
                 if ($buttons.Count -eq 1) {
-                    $buttons[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $buttons[0].Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $lastPage = $buttons[0].Page
                     $pressed.Add($name)
                     $invoked = $true
-                    Start-Sleep -Seconds 2
                     break
                 }
             }

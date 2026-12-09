@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'internal/Scenario.ps1')
 . (Join-Path $root 'internal/HyperV.ps1')
+. (Join-Path $root 'internal/Unattend.ps1')
 
 function Assert($condition, [string]$message) {
     if (-not $condition) { throw $message }
@@ -53,6 +54,22 @@ try {
     Assert ($fromJson.Variables['ScreenshotName'] -eq 'desktop.png') 'App variables were not loaded.'
     Assert ($fromJson.Steps[0].TimeoutSeconds -eq 120 -and $fromJson.Steps[0].PromptWaitSeconds -eq 5) 'JSON timeout values were not accepted.'
     Assert (($fromJson.Steps[0].ExpectedExitCodes -join ',') -eq '0,1603') 'JSON native exit codes were not accepted.'
+    $negative = Read-Scenario (Join-Path $root 'examples/expected-failure.json')
+    Assert ($negative.Steps[0].Assertions.Count -eq 1) 'The negative control has no state assertion.'
+    $fixtureAdmin = [pscredential]::new('TestAdmin',(ConvertTo-SecureString 'Fixture&<password>' -AsPlainText -Force))
+    $fixtureStandard = [pscredential]::new('TestUser',(ConvertTo-SecureString 'Fixture-password' -AsPlainText -Force))
+    [xml]$answer = New-FixtureAnswerFile 'TestFixture' $fixtureAdmin $fixtureStandard
+    $entries = $answer.SelectNodes("//*[local-name()='LocalAccount']")
+    Assert ($entries.Count -eq 2) 'The Windows answer file needs two local accounts.'
+    Assert ($entries[0].Group -eq 'Administrators' -and $entries[1].Group -eq 'Users') 'The fixture account groups were not set correctly.'
+    Assert ($entries[0].Password.Value -eq 'Fixture&<password>') 'Answer file XML did not preserve the escaped password.'
+
+    . (Join-Path $root 'guest/StateAssertions.ps1')
+    $marker = Join-Path $scratch 'state-marker.txt'
+    Set-Content -LiteralPath $marker -Value 'test'
+    $present = Measure-GuestAssertion ([pscustomobject]@{ Type = 'File'; Path = $marker; State = 'Present' }) 0
+    $absent = Measure-GuestAssertion ([pscustomobject]@{ Type = 'File'; Path = "$marker.missing"; State = 'Present' }) 0
+    Assert ($present.Passed -and -not $absent.Passed -and $absent.Actual -eq 'Absent') 'File assertion verdicts did not distinguish present and absent files.'
 
     $badPath = Join-Path $scratch 'invalid.psd1'
     "@{ SchemaVersion = 1; Name = 'test'; Steps = @(@{ Id = 'x'; Account = 'Standard'; Integrity = 'Elevated'; Action = 'Script' }) }" |
@@ -73,6 +90,11 @@ try {
     function Start-GuestTask {}
     function Stop-GuestTask {}
     function Show-BackgroundPrompt {}
+    function Wait-PromptFrame {
+        param($session,$virtual,$task,$desktop,$output,$prompt,$path)
+        $state = Get-GuestStepState
+        if ($state.Prompts[0] -ne $prompt) { throw 'Prompt changed in fixture test.' }
+    }
     function Save-VirtualScreen {}
     function Start-Sleep {}
     function Send-PromptAnswer { param($vm,$answer,$credential) $script:sent.Add($answer) }

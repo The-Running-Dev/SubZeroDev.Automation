@@ -1,0 +1,18 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Fixture verdict and evidence negative control",
+  "Steps": [
+    {
+      "Id": "missing-file",
+      "Account": "Standard",
+      "Action": "AssertState",
+      "Assertions": [
+        {
+          "Type": "File",
+          "Path": "%SystemRoot%\\SubZeroDev.Automation-negative-control-57c15754-3a65-4b79-9f73-217b70bdd2de",
+          "State": "Present"
+        }
+      ]
+    }
+  ]
+}

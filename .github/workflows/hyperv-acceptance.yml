@@ -1,0 +1,134 @@
+name: Windows Hyper-V acceptance
+
+on:
+  workflow_call:
+    inputs:
+      runner_label:
+        description: Label of a dedicated Windows runner with local Hyper-V access
+        type: string
+        default: windows-hyperv
+      runner_ref:
+        description: Branch, tag, or commit of SubZeroDev.Automation to check out
+        type: string
+        default: main
+      vm_name:
+        description: Exact name of the disposable VM on the runner
+        type: string
+        required: true
+      checkpoint:
+        description: Exact name of the VM checkpoint
+        type: string
+        default: clean
+      scenario_path:
+        description: Scenario path relative to the app checkout
+        type: string
+        default: windows-vm.json
+      input_artifact:
+        description: Optional same-run artifact with paths relative to the app's artifacts directory
+        type: string
+        default: ''
+    secrets:
+      GUEST_ADMIN_USER:
+        required: true
+      GUEST_ADMIN_PASSWORD:
+        required: true
+      GUEST_STANDARD_USER:
+        required: false
+      GUEST_STANDARD_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    if: github.event_name == 'workflow_dispatch' && github.ref_protected
+    runs-on: [self-hosted, Windows, "${{ inputs.runner_label }}"]
+    timeout-minutes: 180
+    steps:
+      - name: Check out app
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: app
+          persist-credentials: false
+      - name: Check out shared runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: The-Running-Dev/SubZeroDev.Automation
+          ref: ${{ inputs.runner_ref }}
+          path: automation
+          persist-credentials: false
+      - name: Stage app packages
+        if: inputs.input_artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ inputs.input_artifact }}
+          path: app/artifacts
+      - name: Run scenario
+        shell: pwsh
+        working-directory: app
+        env:
+          VM_NAME: ${{ inputs.vm_name }}
+          CHECKPOINT_NAME: ${{ inputs.checkpoint }}
+          SCENARIO_PATH: ${{ inputs.scenario_path }}
+          GUEST_ADMIN_USER: ${{ secrets.GUEST_ADMIN_USER }}
+          GUEST_ADMIN_PASSWORD: ${{ secrets.GUEST_ADMIN_PASSWORD }}
+          GUEST_STANDARD_USER: ${{ secrets.GUEST_STANDARD_USER }}
+          GUEST_STANDARD_PASSWORD: ${{ secrets.GUEST_STANDARD_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = (Get-Item -LiteralPath $env:SCENARIO_PATH).FullName
+          $app = (Get-Location).Path.TrimEnd('\') + '\'
+          if (-not $path.StartsWith($app, [StringComparison]::OrdinalIgnoreCase)) { throw 'The scenario must be inside the app checkout.' }
+          $runner = Join-Path $env:GITHUB_WORKSPACE 'automation/Invoke-VmScenario.ps1'
+          & $runner -ScenarioPath $path -ValidateOnly | Out-Host
+          $results = Join-Path $env:GITHUB_WORKSPACE "vm-evidence/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-$env:GITHUB_JOB"
+          "VM_RESULTS=$results" | Out-File -LiteralPath $env:GITHUB_ENV -Append
+          $options = @{
+            VMName = $env:VM_NAME
+            Checkpoint = $env:CHECKPOINT_NAME
+            ScenarioPath = $path
+            ResultsDirectory = $results
+            DisposableVm = $true
+            AdminCredential = [pscredential]::new($env:GUEST_ADMIN_USER, (ConvertTo-SecureString $env:GUEST_ADMIN_PASSWORD -AsPlainText -Force))
+          }
+          if ([bool]$env:GUEST_STANDARD_USER -ne [bool]$env:GUEST_STANDARD_PASSWORD) {
+            throw 'Supply both standard-user secrets, or omit both.'
+          }
+          if ($env:GUEST_STANDARD_USER) {
+            $options.StandardCredential = [pscredential]::new($env:GUEST_STANDARD_USER, (ConvertTo-SecureString $env:GUEST_STANDARD_PASSWORD -AsPlainText -Force))
+          }
+          foreach ($secretName in 'GUEST_ADMIN_PASSWORD','GUEST_STANDARD_PASSWORD') {
+            Remove-Item -LiteralPath "Env:$secretName" -ErrorAction SilentlyContinue
+          }
+          & $runner @options
+      - name: Summarize verdict
+        if: always()
+        shell: pwsh
+        run: |
+          '## Windows VM acceptance' | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append
+          if (-not $env:VM_RESULTS -or -not (Test-Path -LiteralPath $env:VM_RESULTS)) {
+            'No run manifest. Check the job log for checkout, input staging, or startup errors.' | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append
+            return
+          }
+          $manifest = Get-ChildItem -LiteralPath $env:VM_RESULTS -Recurse -File -Filter run.json | Select-Object -First 1
+          if (-not $manifest) {
+            'No run manifest. Check the runner log for fixture or startup errors.' | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append
+            return
+          }
+          $run = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+          $failed = $run.Steps | Where-Object Status -eq 'Failed' | Select-Object -First 1
+          $lines = @("Status: $($run.Status)", "Failure phase: $($run.FailureKind)", "Failed step: $($failed.Id)", "Step failure: $($failed.FailureKind)")
+          if ($failed.Error) { $lines += $failed.Error } elseif ($run.Errors) { $lines += $run.Errors[0] }
+          foreach ($line in $lines) {
+            [System.Net.WebUtility]::HtmlEncode([string]$line) + '<br>' | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append
+          }
+      - name: Upload evidence
+        if: always() && env.VM_RESULTS != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vm-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.vm_name }}
+          path: |
+            ${{ env.VM_RESULTS }}/*.zip
+            ${{ env.VM_RESULTS }}/*/run.json
+          if-no-files-found: warn

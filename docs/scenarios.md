@@ -20,7 +20,7 @@ Put `windows-vm.json` at the app repository root and invoke the shared runner fr
 |---|---|---|
 | `Id` | Required | Unique step ID with up to 40 letters, digits, underscores or hyphens. Used in evidence paths |
 | `Account` | Required | `Administrator` or `Standard` guest account |
-| `Action` | Required | `InstallMsi`, `UninstallMsi`, `RunPackage`, `AssertMsi`, or `Script` |
+| `Action` | Required | `InstallMsi`, `UninstallMsi`, `RunPackage`, `AssertMsi`, `AssertState`, or `Script` |
 | `Integrity` | `Limited` | `Limited` or `Elevated`. For a standard-user elevated step, list `Credential` as the first expected prompt. The guest worker checks the resulting administrator SID and elevated token |
 | `Package` | Required for `InstallMsi` and `RunPackage` | A key from `Packages`. Can also supply the product code source for `UninstallMsi` or `AssertMsi` |
 | `Arguments` | Unset | A Windows command-line string for MSI or EXE execution. Supply installer switches and quote values containing spaces |
@@ -34,6 +34,8 @@ Put `windows-vm.json` at the app repository root and invoke the shared runner fr
 | `Script` | Required for `Script` action; optional otherwise | Relative path to an app-owned `.ps1` hook. When paired with a built-in action, the hook runs after that action's checks |
 | `LaunchSearch` | Unset | Printable ASCII Start-menu search string, up to 100 characters. Pair it with a hook that waits for the application window |
 | `WizardButtons` | `[]` | Ordered MSI button labels, with access-key ampersands omitted. Supported for MSI install and uninstall steps running directly under the selected account. The driver requires one enabled match for each label |
+| `Assertions` | Required for `AssertState`; optional otherwise | Ordered read-only checks to run after the built-in action's exit code check and before its hook |
+| `AssertionWaitSeconds` | `0` | Time to poll for the state checks to pass, up to 120 seconds and less than the step timeout |
 
 ### Actions
 
@@ -43,9 +45,35 @@ Put `windows-vm.json` at the app repository root and invoke the shared runner fr
 | `UninstallMsi` | Runs `msiexec /x` for the product identified by `ProductCode` or the MSI in `Package` and captures a verbose log |
 | `RunPackage` | Runs the EXE in `Package` and waits for that process to exit. If a bootstrapper starts another process, use a hook to verify that installation actually completed |
 | `AssertMsi` | Checks registered installation context, and checks guest path presence when `InstallPath` is set |
+| `AssertState` | Checks files, versions, registry values, services, and processes in the selected guest account |
 | `Script` | Runs the specified hook and uses a thrown error as a failed assertion |
 
 The host captures the screen before answering each tracked elevation prompt. If an extra prompt appears, the host attempts to cancel it and marks the step failed. For a declined install, pair the expected installer exit code and prompt with a subsequent `AssertMsi` step to verify that the product is absent.
+
+### State Assertions
+
+| `Type` | Fields | Check |
+|---|---|---|
+| `File` | `Path`, `State` | Literal file is `Present` or `Absent`. Guest environment variables in the path are expanded |
+| `FileVersion` | `Path`, `Value` | Exact Windows file version string |
+| `RegistryValue` | `Path`, `Name`, `Value` | Exact string or integer value in an `HKCU:\` or `HKLM:\` key |
+| `Service` | `Name`, `State` | Service by its service name is `Running`, `Stopped`, or `Absent` |
+| `Process` | `Name`, `State` | Exact process name without `.exe` in the step's desktop session. Expect `Present`, `Window`, or `Absent` |
+
+For example, the following step waits up to 20 seconds for a service and checks an installed file. Pair a process-window assertion with `LaunchSearch` and an assertion wait long enough for the app to start.
+
+```json
+{
+  "Id": "service-ready",
+  "Account": "Administrator",
+  "Action": "AssertState",
+  "AssertionWaitSeconds": 20,
+  "Assertions": [
+    { "Type": "Service", "Name": "MyAppHost", "State": "Running" },
+    { "Type": "File", "Path": "%ProgramFiles%\\Vendor\\MyApp\\MyAppHost.exe", "State": "Present" }
+  ]
+}
+```
 
 ## Example Per-User Install and Launch
 

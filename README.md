@@ -28,6 +28,7 @@ The script loads `windows-vm.json` from your current directory. Use `-ScenarioPa
 | [VM setup](docs/setup.md) | Host prerequisites, Windows guest accounts, checkpoints, and the first smoke run |
 | [Runner parameters](docs/parameters.md) | Every command-line parameter, defaults, validation mode, and invocation examples |
 | [App scenarios and hooks](docs/scenarios.md) | JSON fields, MSI and EXE actions, prompt expectations, and app-specific checks |
+| [GitHub Actions](docs/ci.md) | Run acceptance from a trusted app workflow and collect evidence on a dedicated Hyper-V runner |
 | [Results and troubleshooting](docs/results.md) | Evidence files, interpreting failures, and retrying a run |
 
 Use the shared checkout on `main` during local iterations. CI can pin a known commit when it needs to reproduce an acceptance result. Both use the same app scenario.

@@ -4,20 +4,30 @@
 
 ## Command-Line Reference
 
-`Invoke-VmScenario.ps1` has two modes. Validation reads the scenario and verifies its referenced input files. Run mode restores a checkpoint, executes the scenario, and collects evidence.
+`Invoke-VmScenario.ps1` has three modes. Validation reads the scenario and verifies its referenced files. Preflight checks a running fixture through PowerShell Direct without restoring its checkpoint. Run mode restores the checkpoint, executes the scenario, and collects evidence.
 
 | Parameter | Mode | Type | Default or requirement |
 |---|---|---|---|
-| `-ScenarioPath` | Both | String | `windows-vm.json` in the current PowerShell directory. Accepts JSON and PowerShell data files (`.psd1`) |
+| `-ScenarioPath` | All | String | `windows-vm.json` in the current PowerShell directory. Accepts JSON and PowerShell data files (`.psd1`) |
 | `-ValidateOnly` | Validation | Switch | Selects validation mode. Prints the scenario name, ordered step IDs, and package names |
-| `-VMName` | Run | String | Required. Exact name of one local Hyper-V VM |
-| `-Checkpoint` | Run | String | `clean`. Exact name of one existing checkpoint on the target VM |
-| `-AdminCredential` | Run | PSCredential | Required. Named local guest administrator with a nonempty password. Used for PowerShell Direct and administrator operations |
-| `-StandardCredential` | Run | PSCredential | Required if any step uses `Account: Standard`. Must name a distinct guest-local standard user |
+| `-Preflight` | Preflight | Switch | Checks Hyper-V devices, the checkpoint name, PowerShell Direct, guest UAC policy, local account membership, and initialized desktop profiles on the running fixture |
+| `-VMName` | Run and preflight | String | Required. Exact name of one local Hyper-V VM |
+| `-Checkpoint` | Run and preflight | String | `clean`. Exact name of one existing checkpoint on the target VM |
+| `-AdminCredential` | Run and preflight | PSCredential | Required. Named local guest administrator with a nonempty password. Used for PowerShell Direct and administrator operations |
+| `-StandardCredential` | Run and preflight | PSCredential | Required if any step uses `Account: Standard`. Must name a distinct guest-local standard user |
 | `-DisposableVm` | Run | Switch | Required. Acknowledges that the runner restores the target VM and discards its post-checkpoint state |
 | `-ResultsDirectory` | Run | String | `vm-results` under the current PowerShell directory. Use an absolute path for a different output location |
 
 Use unqualified local guest account names in both credentials. The runner accepts up to 20 letters, digits, periods, underscores or hyphens in an account name.
+
+## Check a Running Fixture
+
+With the VM already running, supply the VM name and credentials. This checks the current guest and the existence of the named checkpoint. A real run checks the guest again after restoring that checkpoint.
+
+```powershell
+& ../SubZeroDev.Automation/Invoke-VmScenario.ps1 -Preflight -VMName 'AppTest' `
+    -AdminCredential $admin -StandardCredential $standard
+```
 
 ## Validate the App's Default Scenario
 

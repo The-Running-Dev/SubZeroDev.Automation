@@ -3,10 +3,11 @@
 param(
     [string]$ScenarioPath = (Join-Path $PWD 'windows-vm.json'),
     [Parameter(Mandatory, ParameterSetName = 'Validate')][switch]$ValidateOnly,
-    [Parameter(Mandatory, ParameterSetName = 'Run')][string]$VMName,
-    [Parameter(ParameterSetName = 'Run')][string]$Checkpoint = 'clean',
-    [Parameter(Mandatory, ParameterSetName = 'Run')][pscredential]$AdminCredential,
-    [Parameter(ParameterSetName = 'Run')][pscredential]$StandardCredential,
+    [Parameter(Mandatory, ParameterSetName = 'Preflight')][switch]$Preflight,
+    [Parameter(Mandatory, ParameterSetName = 'Run')][Parameter(Mandatory, ParameterSetName = 'Preflight')][string]$VMName,
+    [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Preflight')][string]$Checkpoint = 'clean',
+    [Parameter(Mandatory, ParameterSetName = 'Run')][Parameter(Mandatory, ParameterSetName = 'Preflight')][pscredential]$AdminCredential,
+    [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Preflight')][pscredential]$StandardCredential,
     [Parameter(Mandatory, ParameterSetName = 'Run')][switch]$DisposableVm,
     [Parameter(ParameterSetName = 'Run')][string]$ResultsDirectory = (Join-Path $PWD 'vm-results')
 )
@@ -20,7 +21,7 @@ if ($ValidateOnly) {
     $scenario | Select-Object Name, @{n='StepIds';e={ @($_.Steps.Id) }}, @{n='Packages';e={ @($_.Packages.Keys) }}
     return
 }
-if (-not $IsWindows -or -not $DisposableVm) { throw 'Run this on the Windows Hyper-V host with -DisposableVm.' }
+if (-not $IsWindows -or (-not $Preflight -and -not $DisposableVm)) { throw 'Run on the Windows Hyper-V host. Use -DisposableVm for a run.' }
 if (-not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'The host PowerShell process must be elevated.'
 }
@@ -35,10 +36,27 @@ foreach ($credential in @($AdminCredential, $StandardCredential) | Where-Object 
 if ($StandardCredential -and $AdminCredential.UserName -eq $StandardCredential.UserName) { throw 'The fixture needs two distinct accounts.' }
 
 . (Join-Path $PSScriptRoot 'internal/HyperV.ps1')
-$vm = Get-VM -Name $VMName
-if (@($vm).Count -ne 1 -or $vm.Name -ne $VMName) { throw 'Supply the exact name of a single VM.' }
-$snapshot = Get-VMSnapshot -VM $vm -Name $Checkpoint
-if (@($snapshot).Count -ne 1 -or $snapshot.Name -ne $Checkpoint) { throw 'Supply the exact name of a single checkpoint.' }
+. (Join-Path $PSScriptRoot 'internal/Fixture.ps1')
+$target = Get-ScenarioTarget $VMName $Checkpoint
+$vm = $target.VM
+$snapshot = $target.Snapshot
+$standardName = if ($StandardCredential) { $StandardCredential.UserName } else { '' }
+if ($Preflight) {
+    if ($vm.State -ne 'Running') { throw 'Start the fixture VM, then retry the read-only preflight.' }
+    $virtual = Get-VirtualComputer $vm.Id
+    foreach ($device in 'Msvm_Keyboard','Msvm_VideoHead','Msvm_SyntheticMouse') {
+        if (-not (Get-CimAssociatedInstance -InputObject $virtual -ResultClassName $device)) {
+            throw "Hyper-V did not expose fixture device '$device'."
+        }
+    }
+    $session = New-PSSession -VMId $vm.Id -Credential $AdminCredential
+    try {
+        $guest = Get-GuestFixture $session $AdminCredential.UserName $standardName
+        if ($StandardCredential) { Confirm-GuestLogon $session $StandardCredential }
+        [pscustomobject]@{ Status = 'Passed'; VM = $vm.Name; Checkpoint = $snapshot.Name; Scenario = $scenario.Name; Guest = $guest }
+    } finally { Remove-PSSession -Session $session }
+    return
+}
 $runId = [guid]::NewGuid().ToString('N')
 $directory = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) $runId
 $guestRoot = "C:\ProgramData\SubZeroDev.Automation\$runId"
@@ -50,6 +68,8 @@ $results = [Collections.Generic.List[object]]::new()
 $errors = [Collections.Generic.List[string]]::new()
 $started = Get-Date
 $sources = [ordered]@{}
+$phase = 'Staging'
+$failureKind = $null
 
 try {
     try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] {
@@ -80,40 +100,42 @@ try {
     }
     # Keep hashes of the host implementation with the per-run payload hashes.
     $hostHashes = [ordered]@{}
-    foreach ($name in 'Invoke-VmScenario.ps1','internal/Scenario.ps1','internal/HyperV.ps1') {
+    foreach ($name in 'Invoke-VmScenario.ps1','internal/Scenario.ps1','internal/HyperV.ps1','internal/Fixture.ps1') {
         $hostHashes[$name] = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $name)).Hash
     }
     $hostHashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'host-scripts.json')
 
+    $phase = 'Fixture'
     Restore-VMSnapshot -VMSnapshot $snapshot -Confirm:$false
     if ((Get-VM -Id $vm.Id).State -ne 'Running') { Start-VM -VM $vm | Out-Null }
     $session = Open-GuestSession $vm.Id $AdminCredential
-    $standardName = if ($StandardCredential) { $StandardCredential.UserName } else { '' }
-    $accounts = Initialize-GuestRun $session $guestRoot $AdminCredential.UserName $standardName
+    $guestInfo = Get-GuestFixture $session $AdminCredential.UserName $standardName
+    if ($StandardCredential) { Confirm-GuestLogon $session $StandardCredential }
+    $accounts = $guestInfo.Accounts
+    $phase = 'Staging'
+    Initialize-GuestRun $session $guestRoot $accounts
     $workspace = $true
     foreach ($file in Get-ChildItem -LiteralPath $sourceDirectory.FullName) {
         Copy-Item -LiteralPath $file.FullName -Destination "$guestRoot\input" -ToSession $session -Recurse
     }
     Confirm-GuestInputs $session $guestRoot $sources
-    $guestInfo = Invoke-Command -Session $session -ScriptBlock {
-        $os = Get-CimInstance Win32_OperatingSystem
-        [pscustomobject]@{ Computer = $env:COMPUTERNAME; Caption = $os.Caption; Build = $os.BuildNumber; PowerShell = "$($PSVersionTable.PSVersion)" }
-    }
-
     foreach ($step in $scenario.Steps) {
         Write-Host "[$($step.Id)] $($step.Account) / $($step.Integrity)"
         $account = $accounts.($step.Account)
+        $phase = 'Fixture'
         $desktop = Get-GuestDesktop $session $account.Sid
         if (-not $desktop) {
             $credential = if ($step.Account -eq 'Administrator') { $AdminCredential } else { $StandardCredential }
             $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $credential $account.Sid
             $desktop = Get-GuestDesktop $session $account.Sid
         }
+        $phase = 'Execution'
         $result = Invoke-ScenarioStep $session $vm.Id $guestRoot $directory $step $account $accounts.Administrator $desktop $AdminCredential $scenario.Variables
         $results.Add($result)
         if ($result.Status -ne 'Passed') { throw "Step '$($step.Id)' failed. See its result and evidence." }
     }
 } catch {
+    $failureKind = $phase
     $errors.Add($_.Exception.Message)
 } finally {
     if ($session) {
@@ -135,7 +157,10 @@ try {
                         throw "The evidence copy omitted '$relative'."
                     }
                 }
-            } catch { $errors.Add("Guest cleanup or collection failed. Evidence path in VM: $guestRoot. $($_.Exception.Message)") }
+            } catch {
+                if (-not $failureKind) { $failureKind = 'Evidence' }
+                $errors.Add("Guest cleanup or collection failed. Evidence path in VM: $guestRoot. $($_.Exception.Message)")
+            }
         }
         Remove-PSSession -Session $session -ErrorAction SilentlyContinue
     }
@@ -146,6 +171,7 @@ try {
                 Checkpoint = $Checkpoint; Started = $started.ToUniversalTime().ToString('o')
                 Finished = [datetime]::UtcNow.ToString('o'); HostPowerShell = "$($PSVersionTable.PSVersion)"
                 Guest = Get-Variable guestInfo -ValueOnly -ErrorAction SilentlyContinue
+                FailureKind = $failureKind
                 InputSha256 = $sources; Steps = @($results.ToArray()); Errors = @($errors.ToArray())
                 Status = if ($errors.Count -eq 0 -and $results.Count -eq $scenario.Steps.Count) { 'Passed' } else { 'Failed' }
             }
@@ -160,6 +186,7 @@ try {
             } catch {
                 $errors.Add("Evidence archive failed: $($_.Exception.Message)")
                 $summary.Status = 'Failed'
+                if (-not $summary.FailureKind) { $summary.FailureKind = 'Evidence' }
                 $summary.Errors = @($errors.ToArray())
                 $summary | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath
             }

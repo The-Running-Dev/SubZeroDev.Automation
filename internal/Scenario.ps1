@@ -41,7 +41,7 @@ function Read-Scenario([string]$path) {
         }
         $id = $raw['Id']
         foreach ($key in $raw.Keys) {
-            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons') {
+            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds') {
                 throw "Step '$id' contains unknown field '$key'."
             }
         }
@@ -53,7 +53,7 @@ function Read-Scenario([string]$path) {
         $timeout = $raw['TimeoutSeconds'] ?? 300
         $promptWait = $raw['PromptWaitSeconds'] ?? 15
         if ($account -cnotin 'Administrator','Standard' -or $integrity -cnotin 'Limited','Elevated') { throw "Invalid account or integrity in '$id'." }
-        if ($action -cnotin 'InstallMsi','UninstallMsi','RunPackage','AssertMsi','Script') { throw "Unknown action in '$id'." }
+        if ($action -cnotin 'InstallMsi','UninstallMsi','RunPackage','AssertMsi','AssertState','Script') { throw "Unknown action in '$id'." }
         if (($timeout -isnot [int] -and $timeout -isnot [long]) -or $timeout -lt 1 -or $timeout -gt 7200) { throw "Invalid timeout in '$id'." }
         if (($promptWait -isnot [int] -and $promptWait -isnot [long]) -or $promptWait -lt 0 -or $promptWait -gt 120) { throw "Invalid prompt wait in '$id'." }
         foreach ($answer in $answers) {
@@ -66,7 +66,7 @@ function Read-Scenario([string]$path) {
             if (-not $package -or -not $packages.ContainsKey($package)) { throw "Missing or unknown package in '$id'." }
             $requiredExtension = if ($action -eq 'InstallMsi') { '.msi' } else { '.exe' }
             if ($action -in 'AssertMsi','UninstallMsi') { $requiredExtension = '.msi' }
-            if ($action -ne 'Script' -and [IO.Path]::GetExtension($packages[$package]) -ne $requiredExtension) {
+            if ($action -notin 'Script','AssertState' -and [IO.Path]::GetExtension($packages[$package]) -ne $requiredExtension) {
                 throw "Step '$id' requires a $requiredExtension input."
             }
         }
@@ -92,6 +92,12 @@ function Read-Scenario([string]$path) {
         $search = $raw['LaunchSearch']
         if ($search -and ($search -isnot [string] -or $search -notmatch '^[\x20-\x7e]{1,100}$')) { throw "LaunchSearch in '$id' must be printable ASCII." }
         if ($raw['Arguments'] -and $raw['Arguments'] -isnot [string]) { throw "Arguments in '$id' must be an explicit Windows command-line string." }
+        $assertions = @($raw['Assertions'] ?? @())
+        if ($action -eq 'AssertState' -and -not $assertions.Count) { throw "Step '$id' needs at least one assertion." }
+        $assertionWait = $raw['AssertionWaitSeconds'] ?? 0
+        if (($assertionWait -isnot [int] -and $assertionWait -isnot [long]) -or $assertionWait -lt 0 -or
+            $assertionWait -gt 120 -or $assertionWait -ge $timeout) { throw "Invalid assertion wait in '$id'." }
+        foreach ($check in $assertions) { Confirm-StateAssertion $check $id }
         [pscustomobject]@{
             Id = $id; Account = $account; Integrity = $integrity; Action = $action
             Package = if ($package) { "$package\$([IO.Path]::GetFileName($packages[$package]))" }
@@ -99,9 +105,41 @@ function Read-Scenario([string]$path) {
             TimeoutSeconds = [int]$timeout; PromptWaitSeconds = [int]$promptWait; Script = $hook
             ProductCode = $raw['ProductCode']; Context = $raw['Context']; InstallPath = $raw['InstallPath']; LaunchSearch = $search
             WizardButtons = $buttons
+            Assertions = $assertions; AssertionWaitSeconds = [int]$assertionWait
         }
     }
     [pscustomobject]@{ Name = $data['Name']; Path = $file.FullName; Packages = $packages; Steps = @($steps); Variables = $variables }
+}
+
+function Confirm-StateAssertion($check, [string]$stepId) {
+    if ($check -isnot [System.Collections.IDictionary]) { throw "Each assertion in '$stepId' must be an object." }
+    $required = switch -CaseSensitive ($check['Type']) {
+        'File' { @('Path','State') }
+        'FileVersion' { @('Path','Value') }
+        'RegistryValue' { @('Path','Name','Value') }
+        'Service' { @('Name','State') }
+        'Process' { @('Name','State') }
+        default { throw "Unknown assertion type in '$stepId'." }
+    }
+    foreach ($field in $check.Keys) {
+        if ($field -notin (@('Type') + $required)) { throw "Unknown assertion field '$field' in '$stepId'." }
+    }
+    foreach ($field in $required) {
+        if (-not $check.Contains($field) -or $null -eq $check[$field]) { throw "Missing assertion field '$field' in '$stepId'." }
+        if ($field -ne 'Value' -and ($check[$field] -isnot [string] -or -not $check[$field].Trim())) {
+            throw "Malformed assertion field '$field' in '$stepId'."
+        }
+    }
+    if ($check['Type'] -eq 'File' -and $check['State'] -cnotin 'Present','Absent') { throw "Invalid file state in '$stepId'." }
+    if ($check['Type'] -eq 'Service' -and $check['State'] -cnotin 'Running','Stopped','Absent') { throw "Invalid service state in '$stepId'." }
+    if ($check['Type'] -eq 'Process' -and $check['State'] -cnotin 'Present','Window','Absent') { throw "Invalid process state in '$stepId'." }
+    if ($check['Type'] -eq 'FileVersion' -and $check['Value'] -isnot [string]) { throw "FileVersion in '$stepId' requires a version string." }
+    if ($check['Type'] -eq 'RegistryValue') {
+        if ($check['Path'] -notmatch '^(HKCU|HKLM):\\' -or
+            ($check['Value'] -isnot [string] -and $check['Value'] -isnot [int] -and $check['Value'] -isnot [long])) {
+            throw "RegistryValue in '$stepId' requires an HKCU or HKLM path and a string or integer value."
+        }
+    }
 }
 
 function Get-PromptDecision($answers, [int]$index) {

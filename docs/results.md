@@ -8,7 +8,7 @@ After the runner acquires the VM lock and creates the run directory, it stages t
 
 | Path under `-ResultsDirectory` | Contents |
 |---|---|
-| `<run-id>/run.json` | Overall status, VM and checkpoint, host and guest versions, input SHA-256 hashes, step results, and errors |
+| `<run-id>/run.json` | Overall status, failure phase, VM and checkpoint, host and guest versions, input SHA-256 hashes, step results, and errors |
 | `<run-id>/host-scripts.json` | SHA-256 hashes of the host entry point and runner scripts |
 | `<run-id>/guest-evidence/<account>/<step-id>/` | When available, `result.json`, `worker.log`, `msi.log`, `wizard.json`, and files written by hooks |
 | `<run-id>/host-evidence/<step-id>/` | Host-captured prompt screenshots and any failure screenshot |
@@ -16,6 +16,8 @@ After the runner acquires the VM lock and creates the run directory, it stages t
 | `<run-id>.zip` | Manifest and collected evidence. Inputs stay in the local run directory |
 
 A run passes only when every configured step passes and the expected evidence is collected. Run failures are reported as terminating errors. A failed run can still produce a ZIP with partial evidence. In CI, publish results even when the runner command fails.
+
+Use `FailureKind` to start at the failing phase. `Fixture` covers restored guest and desktop preparation, `Staging` covers copying and verifying inputs, `Execution` covers interactive actions and assertions, and `Evidence` covers collection and packaging. Step results distinguish `Infrastructure`, `PromptMismatch`, `Assertion` and other `GuestFailure` cases. For a failed state assertion, the guest result includes its target, expected value, and observed value.
 
 ## Diagnose Common Failures
 
