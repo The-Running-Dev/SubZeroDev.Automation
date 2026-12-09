@@ -11,23 +11,35 @@ function Resolve-ScenarioFile([string]$root, [string]$relative) {
 
 function Read-Scenario([string]$path) {
     $file = Get-Item -LiteralPath $path
-    $data = Import-PowerShellDataFile -LiteralPath $file.FullName
-    if ($data.SchemaVersion -ne 1 -or $data.Name -isnot [string] -or -not $data.Name.Trim() -or -not $data.Steps) {
-        throw 'A scenario requires SchemaVersion = 1, Name, and at least one step.'
+    $data = switch ($file.Extension) {
+        '.json' {
+            # Keep array roots intact so a single object wrapped in an array is rejected.
+            Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate -DateKind String
+        }
+        '.psd1' { Import-PowerShellDataFile -LiteralPath $file.FullName }
+        default { throw "Scenario '$path' must have a .json or .psd1 extension." }
     }
+    if ($data -isnot [System.Collections.IDictionary] -or $data['SchemaVersion'] -ne 1 -or
+        $data['Name'] -isnot [string] -or -not $data['Name'].Trim() -or -not $data['Steps']) {
+        throw 'A scenario requires a top-level object with SchemaVersion 1, Name, and at least one step.'
+    }
+    $variables = $data['Variables'] ?? @{}
+    if ($variables -isnot [System.Collections.IDictionary]) { throw 'Variables must be an object with named values.' }
     $packages = @{}
     if ($data.ContainsKey('Packages')) {
-        foreach ($key in $data.Packages.Keys) {
+        if ($data['Packages'] -isnot [System.Collections.IDictionary]) { throw 'Packages must be an object with named relative paths.' }
+        foreach ($key in $data['Packages'].Keys) {
             if ($key -notmatch '^[A-Za-z0-9_-]{1,40}$') { throw "Invalid package name '$key'." }
-            $packages[$key] = Resolve-ScenarioFile $file.DirectoryName $data.Packages[$key]
+            $packages[$key] = Resolve-ScenarioFile $file.DirectoryName $data['Packages'][$key]
         }
     }
     $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $steps = foreach ($raw in $data.Steps) {
-        if ($raw -isnot [hashtable] -or $raw.Id -isnot [string] -or $raw.Id -notmatch '^[A-Za-z0-9_-]{1,40}$' -or -not $ids.Add($raw.Id)) {
+    $steps = foreach ($raw in $data['Steps']) {
+        if ($raw -isnot [System.Collections.IDictionary] -or $raw['Id'] -isnot [string] -or
+            $raw['Id'] -notmatch '^[A-Za-z0-9_-]{1,40}$' -or -not $ids.Add($raw['Id'])) {
             throw 'Each step needs a unique Id with up to 40 letters, digits, underscores or hyphens.'
         }
-        $id = $raw.Id
+        $id = $raw['Id']
         foreach ($key in $raw.Keys) {
             if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons') {
                 throw "Step '$id' contains unknown field '$key'."
@@ -42,8 +54,8 @@ function Read-Scenario([string]$path) {
         $promptWait = $raw['PromptWaitSeconds'] ?? 15
         if ($account -cnotin 'Administrator','Standard' -or $integrity -cnotin 'Limited','Elevated') { throw "Invalid account or integrity in '$id'." }
         if ($action -cnotin 'InstallMsi','UninstallMsi','RunPackage','AssertMsi','Script') { throw "Unknown action in '$id'." }
-        if ($timeout -isnot [int] -or $timeout -lt 1 -or $timeout -gt 7200) { throw "Invalid timeout in '$id'." }
-        if ($promptWait -isnot [int] -or $promptWait -lt 0 -or $promptWait -gt 120) { throw "Invalid prompt wait in '$id'." }
+        if (($timeout -isnot [int] -and $timeout -isnot [long]) -or $timeout -lt 1 -or $timeout -gt 7200) { throw "Invalid timeout in '$id'." }
+        if (($promptWait -isnot [int] -and $promptWait -isnot [long]) -or $promptWait -lt 0 -or $promptWait -gt 120) { throw "Invalid prompt wait in '$id'." }
         foreach ($answer in $answers) {
             if ($answer -cnotin 'Yes','No','Cancel','Credential') { throw "Invalid prompt answer '$answer' in '$id'." }
         }
@@ -74,20 +86,22 @@ function Read-Scenario([string]$path) {
         $hook = if ($raw['Script']) { Resolve-ScenarioFile $file.DirectoryName $raw['Script'] }
         if (($action -eq 'Script' -and -not $hook) -or ($hook -and [IO.Path]::GetExtension($hook) -ne '.ps1')) { throw "Step '$id' needs a valid PowerShell hook." }
         $exitCodes = @($raw['ExpectedExitCodes'] ?? @(0))
-        if (-not $exitCodes.Count -or @($exitCodes | Where-Object { $_ -isnot [int] }).Count) { throw "Invalid expected exit codes in '$id'." }
+        if (-not $exitCodes.Count -or @($exitCodes | Where-Object {
+            ($_ -isnot [int] -and $_ -isnot [long]) -or $_ -lt [int]::MinValue -or $_ -gt [int]::MaxValue
+        }).Count) { throw "Invalid expected exit codes in '$id'." }
         $search = $raw['LaunchSearch']
         if ($search -and ($search -isnot [string] -or $search -notmatch '^[\x20-\x7e]{1,100}$')) { throw "LaunchSearch in '$id' must be printable ASCII." }
         if ($raw['Arguments'] -and $raw['Arguments'] -isnot [string]) { throw "Arguments in '$id' must be an explicit Windows command-line string." }
         [pscustomobject]@{
             Id = $id; Account = $account; Integrity = $integrity; Action = $action
             Package = if ($package) { "$package\$([IO.Path]::GetFileName($packages[$package]))" }
-            Arguments = $raw['Arguments']; ExpectedExitCodes = $exitCodes; PromptAnswers = $answers
-            TimeoutSeconds = $timeout; PromptWaitSeconds = $promptWait; Script = $hook
+            Arguments = $raw['Arguments']; ExpectedExitCodes = [int[]]$exitCodes; PromptAnswers = $answers
+            TimeoutSeconds = [int]$timeout; PromptWaitSeconds = [int]$promptWait; Script = $hook
             ProductCode = $raw['ProductCode']; Context = $raw['Context']; InstallPath = $raw['InstallPath']; LaunchSearch = $search
             WizardButtons = $buttons
         }
     }
-    [pscustomobject]@{ Name = $data.Name; Path = $file.FullName; Packages = $packages; Steps = @($steps) }
+    [pscustomobject]@{ Name = $data['Name']; Path = $file.FullName; Packages = $packages; Steps = @($steps); Variables = $variables }
 }
 
 function Get-PromptDecision($answers, [int]$index) {

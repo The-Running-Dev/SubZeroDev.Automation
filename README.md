@@ -6,18 +6,22 @@ Windows PowerShell 5.1.
 
 ## Use It From An App Repository
 
-Keep the scenario and its PowerShell hooks in the app repository. Have the
-app's build stage its exact installer files beside the scenario for that run.
-Check out this repository alongside the app at a pinned commit SHA. A CI job
-can use a second checkout on a self-hosted Windows Hyper-V runner, and a
-local operator can use the same pinned checkout. Adopt fixes by advancing
-the pin. The app builds its own installers.
+Keep `windows-vm.json` at the app repository root, and keep the installer
+and PowerShell hook paths relative to it. Run the shared script from the app
+checkout. It reads `windows-vm.json` from the current directory. Use
+`-ScenarioPath` to select a different scenario, such as a separate upgrade
+run. The app builds its own installers.
+
+Use the shared checkout on `main` to pick up runner changes as you iterate.
+CI can pin a known commit when it needs to reproduce a result or avoid
+surprise changes from a shared runner update. Both modes use the same app
+JSON and the runner records its script hashes in the evidence.
 
 | App | Inputs and scenarios |
 |---|---|
 | Cleaner | Candidate MSI. Use separate machine and standard-user scenarios. Assert declined versus accepted prompts, installer exit code, MSI context, install paths and uninstall. Use guest hooks for the banner, cleanup seed, theme and app-driven elevation check. |
 | HallowMoon | Candidate installer or game bundle. Use an MSI or EXE action for the package, or a hook for portable unpacking. A launch hook can check the first window and collect evidence. Keep movement, combat and campaign assertions in the game's own test code. |
-| FileManager | Baseline and candidate MSI, plus the app's acceptance harness. Keep clean install and N → N+1 upgrade scenarios, and run the existing service, payload and persistence probes through guest hooks or script entry points. |
+| FileManager | Baseline and candidate MSI, plus the app's acceptance harness. Keep clean install and N to N+1 upgrade scenarios, and run the existing service, payload and persistence probes through guest hooks or script entry points. |
 
 ## Prepare A Fixture
 
@@ -44,36 +48,63 @@ When using `Import-Clixml` on Windows, create the DPAPI-protected credential
 file under the same host identity that runs the scenarios.
 
 ```powershell
-pwsh -NoProfile -File ./Invoke-VmScenario.ps1 -ScenarioPath ./examples/smoke.psd1 -ValidateOnly
+# From the shared runner checkout:
+pwsh -NoProfile -File ./Invoke-VmScenario.ps1 -ScenarioPath ./examples/windows-vm.json -ValidateOnly
 
 # After preparing your dedicated disposable VM:
 $admin = Get-Credential -UserName TestAdmin -Message 'Guest administrator'
 $standard = Get-Credential -UserName TestUser -Message 'Guest standard account'
-./Invoke-VmScenario.ps1 -ScenarioPath ./examples/smoke.psd1 -VMName AppTest `
+./Invoke-VmScenario.ps1 -ScenarioPath ./examples/windows-vm.json -VMName AppTest `
     -AdminCredential $admin -StandardCredential $standard -DisposableVm
 ```
 
 ## Define A Scenario
 
-Use a `.psd1` with `SchemaVersion = 1`, `Name`, optional named `Packages`, and
-an ordered `Steps` array. Files are relative to the scenario directory. Use
-the included smoke scenario to check interactive desktop access first.
+Use JSON with `SchemaVersion` set to `1`, `Name`, and an ordered `Steps`
+array. `Packages` maps names to local package files. `Variables` holds
+optional app data shared by the hooks for that run. Existing `.psd1`
+scenarios also work via `-ScenarioPath`.
+
+From the app repository root, with the shared runner in a sibling checkout:
 
 ```powershell
-@{
-    SchemaVersion = 1
-    Name = 'Candidate per-user install'
-    Packages = @{ candidate = 'packages/candidate.msi' }
-    Steps = @(
-        @{ Id = 'install'; Account = 'Standard'; Action = 'InstallMsi'; Package = 'candidate'
-           Arguments = 'ALLUSERS=2 MSIINSTALLPERUSER=1 /qb'; PromptAnswers = @(); ExpectedExitCodes = @(0) }
-        @{ Id = 'registered'; Account = 'Standard'; Action = 'AssertMsi'; Package = 'candidate'
-           Context = 'User'; InstallPath = '%LOCALAPPDATA%\Vendor\App\App.exe' }
-        @{ Id = 'uninstall'; Account = 'Standard'; Action = 'UninstallMsi'; Package = 'candidate'
-           Arguments = '/qb'; PromptAnswers = @(); ExpectedExitCodes = @(0) }
-        @{ Id = 'removed'; Account = 'Standard'; Action = 'AssertMsi'; Package = 'candidate'
-           Context = 'Absent'; InstallPath = '%LOCALAPPDATA%\Vendor\App\App.exe' }
-    )
+pwsh -NoProfile -File ../SubZeroDev.Automation/Invoke-VmScenario.ps1 -ValidateOnly
+```
+
+Example `windows-vm.json`:
+
+```json
+{
+  "SchemaVersion": 1,
+  "Name": "Candidate per-user install and launch",
+  "Packages": { "candidate": "artifacts/candidate.msi" },
+  "Variables": { "ProcessName": "MyApp" },
+  "Steps": [
+    {
+      "Id": "install",
+      "Account": "Standard",
+      "Action": "InstallMsi",
+      "Package": "candidate",
+      "Arguments": "ALLUSERS=2 MSIINSTALLPERUSER=1 /qb",
+      "ExpectedExitCodes": [0],
+      "PromptAnswers": []
+    },
+    {
+      "Id": "registered",
+      "Account": "Standard",
+      "Action": "AssertMsi",
+      "Package": "candidate",
+      "Context": "User",
+      "InstallPath": "%LOCALAPPDATA%\\Vendor\\MyApp\\MyApp.exe"
+    },
+    {
+      "Id": "launch",
+      "Account": "Standard",
+      "Action": "Script",
+      "Script": "automation/assert-launch.ps1",
+      "LaunchSearch": "My App"
+    }
+  ]
 }
 ```
 
@@ -93,13 +124,16 @@ the included smoke scenario to check interactive desktop access first.
   wizard. The worker scopes matches to MSI windows on its desktop, skips
   disabled buttons, and fails if a requested button was missed.
 - `Script` runs a trusted app-owned PowerShell hook with `-Context`. A hook
-  throws on failed assertions and can return JSON-friendly observations. Use
+  reads variables such as `$Context.Variables.ProcessName`, throws on failed
+  assertions and can return JSON-friendly observations. Use
   this for app launch assertions, service checks, UI Automation and custom
   installers. The provided guest helpers can wait for an app window, find an
   AutomationId or exact Name, invoke a control and capture the desktop.
   A hook that waits for a new window can use `LaunchSearch` to request a Start
   menu launch. Hooks should not call `exit`. Put supporting files in named
   packages and locate them under `$Context.PackagesDirectory`.
+- Keep credentials out of the scenario file. Supply them through the runner's
+  credential parameters.
 
 ## Results
 

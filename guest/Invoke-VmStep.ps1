@@ -29,6 +29,7 @@ try {
     $packageRoot = "$Root\input\packages"
     $context = [pscustomobject]@{
         Step = $step; OutputPath = $OutputPath; PackagesDirectory = $packageRoot
+        Variables = $step.Variables
         PackagePath = if ($step.Package) { Join-Path $packageRoot $step.Package }
     }
     if ($step.Action -in 'UninstallMsi','AssertMsi') {

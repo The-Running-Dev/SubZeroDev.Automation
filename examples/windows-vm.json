@@ -1,0 +1,21 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Interactive desktop smoke",
+  "Variables": {
+    "ScreenshotName": "desktop.png"
+  },
+  "Steps": [
+    {
+      "Id": "admin-desktop",
+      "Account": "Administrator",
+      "Action": "Script",
+      "Script": "smoke.ps1"
+    },
+    {
+      "Id": "standard-desktop",
+      "Account": "Standard",
+      "Action": "Script",
+      "Script": "smoke.ps1"
+    }
+  ]
+}

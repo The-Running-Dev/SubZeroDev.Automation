@@ -305,7 +305,7 @@ function Show-BackgroundPrompt($session, $vm, [string]$task, [string]$root, [str
     } finally { Stop-GuestTask $session $task }
 }
 
-function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$directory, $step, $account, $administrator, [int]$desktop, [pscredential]$admin) {
+function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$directory, $step, $account, $administrator, [int]$desktop, [pscredential]$admin, [System.Collections.IDictionary]$variables = @{}) {
     $name = "SZA-$(Split-Path -Leaf $root)-$($step.Id)"
     $output = "$root\output\$($step.Account)\$($step.Id)"
     $expectedSid = if ($step.Account -eq 'Standard' -and $step.Integrity -eq 'Elevated') { $administrator.Sid } else { $account.Sid }
@@ -313,7 +313,8 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
     $data | Add-Member Hook ([bool]$step.Script)
     $data | Add-Member ExpectedSid $expectedSid
     $data | Add-Member Desktop $desktop
-    $json = $data | ConvertTo-Json -Depth 10 -Compress
+    $data | Add-Member Variables $variables
+    $json = $data | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop
     Invoke-Command -Session $session -ArgumentList $root,$output,$step.Id,$json -ScriptBlock {
         param($root,$output,$id,$json)
         $ErrorActionPreference = 'Stop'

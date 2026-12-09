@@ -18,8 +18,41 @@ try {
         Assert (-not $parseErrors.Count) "Parse failure in $($file.Name): $parseErrors"
     }
 
-    $valid = & (Join-Path $root 'Invoke-VmScenario.ps1') -ScenarioPath (Join-Path $root 'examples/smoke.psd1') -ValidateOnly
+    if ($IsWindows) {
+        $guestPath = (Join-Path $root 'guest').Replace("'","''")
+        $guestParse = {
+            $ErrorActionPreference = 'Stop'
+            foreach ($file in Get-ChildItem -LiteralPath $guestPath -Filter '*.ps1' -File) {
+                $errors = $null
+                $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+                if ($errors) { throw "Windows PowerShell 5.1 cannot parse $($file.Name): $($errors[0].Message)" }
+            }
+        }
+        $command = '$guestPath = ' + "'$guestPath'" + [Environment]::NewLine + $guestParse.ToString()
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        & powershell.exe -NoProfile -OutputFormat Text -EncodedCommand $encoded
+        Assert ($LASTEXITCODE -eq 0) 'Windows PowerShell 5.1 guest parsing failed.'
+    }
+
+    $entryPoint = Join-Path $root 'Invoke-VmScenario.ps1'
+    $valid = & $entryPoint -ScenarioPath (Join-Path $root 'examples/smoke.psd1') -ValidateOnly
     Assert ($valid.StepIds.Count -eq 2) 'The public validation command did not return both smoke steps.'
+
+    $jsonPath = Join-Path $scratch 'windows-vm.json'
+    Copy-Item -LiteralPath (Join-Path $root 'examples/smoke.ps1') -Destination $scratch
+    $example = Get-Content -LiteralPath (Join-Path $root 'examples/windows-vm.json') -Raw | ConvertFrom-Json -AsHashtable
+    $example.Steps[0].TimeoutSeconds = 120
+    $example.Steps[0].PromptWaitSeconds = 5
+    $example.Steps[0].ExpectedExitCodes = @(0,1603)
+    $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+    Push-Location $scratch
+    try { $fromDefault = & $entryPoint -ValidateOnly }
+    finally { Pop-Location }
+    $fromJson = Read-Scenario $jsonPath
+    Assert (($fromDefault.StepIds -join ',') -eq ($valid.StepIds -join ',')) 'The runner did not discover the app JSON from the working directory.'
+    Assert ($fromJson.Variables['ScreenshotName'] -eq 'desktop.png') 'App variables were not loaded.'
+    Assert ($fromJson.Steps[0].TimeoutSeconds -eq 120 -and $fromJson.Steps[0].PromptWaitSeconds -eq 5) 'JSON timeout values were not accepted.'
+    Assert (($fromJson.Steps[0].ExpectedExitCodes -join ',') -eq '0,1603') 'JSON native exit codes were not accepted.'
 
     $badPath = Join-Path $scratch 'invalid.psd1'
     "@{ SchemaVersion = 1; Name = 'test'; Steps = @(@{ Id = 'x'; Account = 'Standard'; Integrity = 'Elevated'; Action = 'Script' }) }" |
@@ -29,6 +62,9 @@ try {
 
     function Invoke-Command {
         param($Session, $ArgumentList, $ScriptBlock)
+        if ($ScriptBlock.ToString().Contains('Set-Content')) {
+            $script:guestConfig = $ArgumentList[-1] | ConvertFrom-Json
+        }
         if ($ScriptBlock.ToString().Contains('ConvertFrom-Json')) {
             [pscustomobject]@{ Status = $script:guestStatus; Error = if ($script:guestStatus -eq 'Failed') { 'MSI exit 1603' } }
         }
@@ -61,7 +97,8 @@ try {
         $script:guestStatus = if ($case -eq 'msi-failed') { 'Failed' } else { 'Passed' }
         $script:taskExit = if ($case -eq 'msi-failed') { 1 } else { 0 }
         $step.PromptAnswers = @(if ($case -in 'missing','extra') { 'Yes' })
-        $result = Invoke-ScenarioStep 'test' ([guid]::Empty) (Join-Path $scratch 'guest') $scratch $step $account $account 1 $null
+        $result = Invoke-ScenarioStep 'test' ([guid]::Empty) (Join-Path $scratch 'guest') $scratch $step $account $account 1 $null $fromJson.Variables
+        Assert ($script:guestConfig.Variables.ScreenshotName -eq 'desktop.png') 'App variables did not reach the guest configuration.'
         if ($case -eq 'passed') {
             Assert ($result.Status -eq 'Passed') 'The valid step did not pass.'
         } else {

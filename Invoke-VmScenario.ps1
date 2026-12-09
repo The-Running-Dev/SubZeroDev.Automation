@@ -1,7 +1,7 @@
 #requires -Version 7.6
 [CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
-    [Parameter(Mandatory)][string]$ScenarioPath,
+    [string]$ScenarioPath = (Join-Path $PWD 'windows-vm.json'),
     [Parameter(Mandatory, ParameterSetName = 'Validate')][switch]$ValidateOnly,
     [Parameter(Mandatory, ParameterSetName = 'Run')][string]$VMName,
     [Parameter(ParameterSetName = 'Run')][string]$Checkpoint = 'clean',
@@ -63,7 +63,8 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'guest') -Filter '*.ps1' -File) {
         Copy-Item -LiteralPath $file.FullName -Destination $guestDirectory.FullName
     }
-    Copy-Item -LiteralPath $scenario.Path -Destination (Join-Path $sourceDirectory 'scenario.psd1')
+    $scenarioFile = 'scenario' + [IO.Path]::GetExtension($scenario.Path).ToLowerInvariant()
+    Copy-Item -LiteralPath $scenario.Path -Destination (Join-Path $sourceDirectory $scenarioFile)
     foreach ($step in $scenario.Steps) {
         if ($step.Script) { Copy-Item -LiteralPath $step.Script -Destination (Join-Path $guestDirectory.FullName "$($step.Id).hook.ps1") }
     }
@@ -108,7 +109,7 @@ try {
             $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $credential $account.Sid
             $desktop = Get-GuestDesktop $session $account.Sid
         }
-        $result = Invoke-ScenarioStep $session $vm.Id $guestRoot $directory $step $account $accounts.Administrator $desktop $AdminCredential
+        $result = Invoke-ScenarioStep $session $vm.Id $guestRoot $directory $step $account $accounts.Administrator $desktop $AdminCredential $scenario.Variables
         $results.Add($result)
         if ($result.Status -ne 'Passed') { throw "Step '$($step.Id)' failed. See its result and evidence." }
     }
