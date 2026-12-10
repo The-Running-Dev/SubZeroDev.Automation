@@ -1,0 +1,26 @@
+{
+  "SchemaVersion": 1,
+  "Repository": "Octo-Org/Sample.App",
+  "Keys": [
+    {
+      "SecretName": "RELEASE_SIGNING_KEY",
+      "Environment": "release",
+      "KeyPath": "~/.keys/sample.app-release-signing",
+      "AllowedSignersPath": ".github/allowed_signers"
+    },
+    {
+      "SecretName": "UPDATER_PACKAGE_SIGNING_KEY",
+      "Environment": "release",
+      "KeyType": "ecdsa-p256",
+      "KeyPath": "~/.keys/sample.app-package-signing.pem",
+      "PublicKeyPath": "src/Sample.App/PackageSigningKey.pem"
+    },
+    {
+      "SecretName": "DISTRIBUTION_DEPLOY_KEY",
+      "DeployKeyRepository": "Octo-Org/Sample.App.Distribution",
+      "DeployKeyWrite": true,
+      "DeployKeyTitle": "release",
+      "Principal": "release@Sample.App.Distribution"
+    }
+  ]
+}
