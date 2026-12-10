@@ -155,7 +155,7 @@ Updater package signing with the public key embedded in the app (`SubZeroDev.Hot
 ```json
 {
   "SchemaVersion": 1,
-  "Repository": "The-Running-Dev/SubZeroDev.HotCorners",
+  "Repository": "AbsoluteZeroDev/SubZeroDev.HotCorners",
   "BackupDirectory": "SKIP",
   "Keys": [
     {
