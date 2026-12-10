@@ -2,6 +2,8 @@
 
 Run install, launch, and uninstall acceptance tests for Windows apps in a disposable Hyper-V VM. One shared runner restores the VM, executes each step under the configured guest account, and collects logs, screenshots, and a machine-readable verdict. Each app owns its installer inputs, scenario JSON, and any PowerShell hooks.
 
+The repository also holds shared release tooling for the same apps: `Initialize-CiKey.ps1` sets up the private keys their release workflows use in CI, such as signing and deploy keys. See [CI keys](docs/ci-keys.md).
+
 ## Quick Start
 
 1. Prepare a dedicated Windows 11 VM on an elevated PowerShell 7.6+ Hyper-V host. Create the local test accounts, then save an offline checkpoint named `clean`. Follow the [VM setup guide](docs/setup.md).
@@ -30,5 +32,6 @@ The script loads `windows-vm.json` from your current directory. Use `-ScenarioPa
 | [App scenarios and hooks](docs/scenarios.md) | JSON fields, MSI and EXE actions, prompt expectations, and app-specific checks |
 | [GitHub Actions](docs/ci.md) | Run acceptance from a trusted app workflow and collect evidence on a dedicated Hyper-V runner |
 | [Results and troubleshooting](docs/results.md) | Evidence files, interpreting failures, and retrying a run |
+| [CI keys](docs/ci-keys.md) | One-time setup of a CI signing or deploy key: backup, Actions secret, deploy key, and public-key files |
 
 Use the shared checkout on `main` during local iterations. CI can pin a known commit when it needs to reproduce an acceptance result. Both use the same app scenario.
