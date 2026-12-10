@@ -1,5 +1,5 @@
 #requires -Version 7.6
-# Checks Initialize-CiKey.ps1 against a fake gh on PATH. Every key, backup, key list and public-key file
+# Checks Initialize-ReleaseKey.ps1 against a fake gh on PATH. Every key, backup, key list and public-key file
 # lives in a scratch folder under the temp directory; nothing reaches GitHub or ~/.keys.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -11,11 +11,11 @@ function Assert($condition, [string]$message) {
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "automation-check-$([guid]::NewGuid().ToString('N'))"
 $null = New-Item -ItemType Directory -Path $scratch
-# A copy of the script, so each check can write its own ci-keys.defaults.json beside it.
+# A copy of the script, so each check can write its own release-keys.defaults.json beside it.
 $automation = New-Item -ItemType Directory -Path (Join-Path $scratch 'automation')
-Copy-Item -LiteralPath (Join-Path $root 'Initialize-CiKey.ps1') -Destination $automation
-$script = Join-Path $automation 'Initialize-CiKey.ps1'
-$defaults = Join-Path $automation 'ci-keys.defaults.json'
+Copy-Item -LiteralPath (Join-Path $root 'Initialize-ReleaseKey.ps1') -Destination $automation
+$script = Join-Path $automation 'Initialize-ReleaseKey.ps1'
+$defaults = Join-Path $automation 'release-keys.defaults.json'
 $stubs = New-Item -ItemType Directory -Path (Join-Path $scratch 'stubs')
 # A gh that keeps the environment, branch policies, secrets and deploy keys in files under STUB_LOG, and
 # appends each call to gh.txt. A secret is the file secrets/<environment or _repository>/<name>.
@@ -84,7 +84,7 @@ function New-App {
 }
 
 # Runs the script in a child pwsh from WorkingDirectory, by default the app repository <Log>/app. Backup
-# is the Automation-wide default written to ci-keys.defaults.json; an empty Backup leaves no defaults
+# is the Automation-wide default written to release-keys.defaults.json; an empty Backup leaves no defaults
 # file. Without -List the call is a one-off key for Octo-Org/Sample.Repo.
 function Invoke-Initialize {
     param([string]$Log, [string[]]$Arguments = @(), [string]$Backup = 'SKIP', [string]$WorkingDirectory, [switch]$List)
@@ -125,18 +125,18 @@ function Set-Secret([string]$Log, [string]$Scope, [string]$Name) {
 
 function Test-AnySecret([string]$Log) { Test-Path -LiteralPath (Join-Path $Log 'secrets') }
 
-# Writes .github/ci-keys.json in a new repository folder and returns the folder.
+# Writes .github/release-keys.json in a new repository folder and returns the folder.
 function New-KeyList($List) {
     $repository = New-Folder 'repo'
     $folder = New-Item -ItemType Directory (Join-Path $repository '.github')
-    ConvertTo-Json -InputObject $List -Depth 5 | Set-Content -LiteralPath (Join-Path $folder 'ci-keys.json')
+    ConvertTo-Json -InputObject $List -Depth 5 | Set-Content -LiteralPath (Join-Path $folder 'release-keys.json')
     $repository
 }
 
 function Get-PublicKey([string]$Key) { ((ssh-keygen -y -P '' -f $Key) -split '\s+')[0..1] -join ' ' }
 
 function Get-KeyList([string]$App) {
-    $path = Join-Path $App '.github' 'ci-keys.json'
+    $path = Join-Path $App '.github' 'release-keys.json'
     (Test-Path -LiteralPath $path) ? (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable) : $null
 }
 
@@ -180,7 +180,7 @@ try {
 
     # Re-running the same one-off key reuses the key, changes nothing already in place and leaves the list.
     $before = (Get-FileHash $key).Hash
-    $listBefore = Get-FileHash (Join-Path $app '.github' 'ci-keys.json')
+    $listBefore = Get-FileHash (Join-Path $app '.github' 'release-keys.json')
     Remove-Item (Join-Path $log 'gh.txt')
     $result = Invoke-Initialize $log $arguments -Backup $backup
     Assert ($result.ExitCode -eq 0) "Re-run failed: $($result.Output)"
@@ -188,7 +188,7 @@ try {
     Assert ((Get-FileHash $key).Hash -eq $before) 'The key changed on re-run.'
     Assert (-not ((Get-GhCall $log) -match '-X (PUT|POST)')) 'The re-run changed the environment.'
     Assert (@(Get-Content $signers).Count -eq 1) 'The re-run appended to allowed_signers again.'
-    Assert ((Get-FileHash (Join-Path $app '.github' 'ci-keys.json')).Hash -eq $listBefore.Hash) 'The re-run changed the key list.'
+    Assert ((Get-FileHash (Join-Path $app '.github' 'release-keys.json')).Hash -eq $listBefore.Hash) 'The re-run changed the key list.'
     $checks++
 
     # The saved list alone sets the key up again.
@@ -207,19 +207,19 @@ try {
     $checks++
 
     # A one-off key the list already holds with other settings is refused before anything happens.
-    $listBefore = Get-FileHash (Join-Path $app '.github' 'ci-keys.json')
+    $listBefore = Get-FileHash (Join-Path $app '.github' 'release-keys.json')
     Remove-Item (Join-Path $log 'gh.txt')
     $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-Environment', 'staging', '-KeyPath', $key)
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'already lists RELEASE_SIGNING_KEY with another') "Other settings for a listed key were accepted: $($result.Output)"
     Assert (-not (Get-GhCall $log)) 'A refused one-off key called gh.'
-    Assert ((Get-FileHash (Join-Path $app '.github' 'ci-keys.json')).Hash -eq $listBefore.Hash) 'A refused one-off key changed the list.'
+    Assert ((Get-FileHash (Join-Path $app '.github' 'release-keys.json')).Hash -eq $listBefore.Hash) 'A refused one-off key changed the list.'
     $checks++
 
     # A one-off key needs the app repository: not a folder outside one, not the Automation repository,
     # not a list of another repository.
     $log = New-Folder 'log'
     $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', (Join-Path $keys 'never')) -WorkingDirectory $scratch
-    Assert ($result.ExitCode -ne 0 -and $result.Output -match "is saved to \.github/ci-keys\.json") "A one-off key outside a repository was accepted: $($result.Output)"
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match "is saved to \.github/release-keys\.json") "A one-off key outside a repository was accepted: $($result.Output)"
     $null = New-Item -ItemType Directory -Force (Join-Path $automation '.git')
     $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', (Join-Path $keys 'never')) -WorkingDirectory $automation
     Remove-Item -LiteralPath (Join-Path $automation '.git')
@@ -228,7 +228,7 @@ try {
     $other = New-App
     $null = New-Item -ItemType Directory (Join-Path $other '.github')
     ConvertTo-Json @{ SchemaVersion = 1; Repository = 'Octo-Org/Other.Repo'; Keys = @(@{ SecretName = 'OTHER_KEY'; KeyPath = (Join-Path $keys 'other') }) } -Depth 5 |
-        Set-Content (Join-Path $other '.github' 'ci-keys.json')
+        Set-Content (Join-Path $other '.github' 'release-keys.json')
     $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', (Join-Path $keys 'never')) -WorkingDirectory $other
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'lists the keys of Octo-Org/Other.Repo') "A list of another repository was accepted: $($result.Output)"
     Assert (-not (Get-GhCall $log) -and -not (Test-Path (Join-Path $keys 'never'))) 'A refused one-off key called gh or created a key.'
@@ -318,7 +318,7 @@ try {
 
     # A -KeyPath starting with ~ means the home folder, not a folder named ~ under the current one.
     $log = New-Folder 'log'
-    $leaf = "ci-key-check-$([guid]::NewGuid().ToString('N'))"
+    $leaf = "release-key-check-$([guid]::NewGuid().ToString('N'))"
     $homeKey = Join-Path $HOME '.keys' $leaf
     Set-Secret $log '_repository' 'RELEASE_SIGNING_KEY'
     $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', "~/.keys/$leaf")
@@ -442,7 +442,7 @@ try {
     # The documented example list passes every check. Selecting a key it does not list stops the run
     # after the checks, before gh or any key.
     $log = New-Folder 'log'
-    $repository = New-KeyList (Get-Content -LiteralPath (Join-Path $root 'examples' 'ci-keys.json') -Raw | ConvertFrom-Json -AsHashtable)
+    $repository = New-KeyList (Get-Content -LiteralPath (Join-Path $root 'examples' 'release-keys.json') -Raw | ConvertFrom-Json -AsHashtable)
     $result = Invoke-Initialize $log @('-SecretName', 'NOT_LISTED') -List -WorkingDirectory $repository
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'lists no key named NOT_LISTED') "The example key list was refused: $($result.Output)"
     Assert (-not (Get-GhCall $log)) 'Checking the example key list called gh.'
@@ -456,6 +456,6 @@ finally {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }
-Write-Host "CI key checks passed ($checks cases)."
+Write-Host "Release key checks passed ($checks cases)."
 # The last refused run leaves a non-zero LASTEXITCODE, which a pwsh -Command host would report as failure.
 exit 0
