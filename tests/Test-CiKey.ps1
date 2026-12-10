@@ -76,11 +76,22 @@ function New-Folder([string]$Name) {
     $path
 }
 
-# Runs the script in a child pwsh from WorkingDirectory. Backup is the Automation-wide default written to
-# ci-keys.defaults.json; an empty Backup leaves no defaults file. Without -List the call is a one-off key
-# for Octo-Org/Sample.Repo.
+# An app repository root: a folder with .git, which is all the script looks for.
+function New-App {
+    $app = New-Folder 'app'
+    $null = New-Item -ItemType Directory (Join-Path $app '.git')
+    $app
+}
+
+# Runs the script in a child pwsh from WorkingDirectory, by default the app repository <Log>/app. Backup
+# is the Automation-wide default written to ci-keys.defaults.json; an empty Backup leaves no defaults
+# file. Without -List the call is a one-off key for Octo-Org/Sample.Repo.
 function Invoke-Initialize {
-    param([string]$Log, [string[]]$Arguments = @(), [string]$Backup = 'SKIP', [string]$WorkingDirectory = $scratch, [switch]$List)
+    param([string]$Log, [string[]]$Arguments = @(), [string]$Backup = 'SKIP', [string]$WorkingDirectory, [switch]$List)
+    if (-not $WorkingDirectory) {
+        $WorkingDirectory = Join-Path $Log 'app'
+        $null = New-Item -ItemType Directory -Force (Join-Path $WorkingDirectory '.git')
+    }
     if ($Backup) { ConvertTo-Json @{ SchemaVersion = 1; BackupDirectory = $Backup } | Set-Content -LiteralPath $defaults }
     elseif (Test-Path -LiteralPath $defaults) { Remove-Item -LiteralPath $defaults }
     $repository = $List ? @() : @('-Repository', 'Octo-Org/Sample.Repo')
@@ -124,6 +135,17 @@ function New-KeyList($List) {
 
 function Get-PublicKey([string]$Key) { ((ssh-keygen -y -P '' -f $Key) -split '\s+')[0..1] -join ' ' }
 
+function Get-KeyList([string]$App) {
+    $path = Join-Path $App '.github' 'ci-keys.json'
+    (Test-Path -LiteralPath $path) ? (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable) : $null
+}
+
+# A saved path back in full: ~ is the home folder, anything else relative is from the repository root.
+function Resolve-SavedPath([string]$Path, [string]$App) {
+    if ($Path -match '^~/') { $Path = Join-Path $HOME $Path.Substring(2) }
+    [IO.Path]::GetFullPath($Path, $App)
+}
+
 $checks = 0
 try {
     Assert ($null -ne (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) 'ssh-keygen is not on PATH.'
@@ -132,8 +154,9 @@ try {
     # the environment and stores the secret.
     $log = New-Folder 'log'; $keys = New-Folder 'keys'; $backup = New-Folder 'backup'
     $key = Join-Path $keys 'sample.repo-release-signing'
-    $signers = Join-Path $keys 'allowed_signers'
-    $arguments = @('-SecretName', 'RELEASE_SIGNING_KEY', '-Environment', 'release', '-KeyPath', $key, '-AllowedSignersPath', $signers)
+    $app = Join-Path $log 'app'
+    $signers = Join-Path $app '.github' 'allowed_signers'
+    $arguments = @('-SecretName', 'RELEASE_SIGNING_KEY', '-Environment', 'release', '-KeyPath', $key, '-AllowedSignersPath', '.github/allowed_signers')
     $result = Invoke-Initialize $log $arguments -Backup $backup
     Assert ($result.ExitCode -eq 0) "Environment setup failed: $($result.Output)"
     Assert ((Get-FileHash (Join-Path $backup 'sample.repo-release-signing')).Hash -eq (Get-FileHash $key).Hash) 'The backup does not match the key.'
@@ -145,8 +168,19 @@ try {
     Assert ((Get-Content $signers) -eq $line) 'The allowed_signers file does not hold the line.'
     $checks++
 
-    # Re-running reuses the key and changes nothing already in place.
+    # The one-off key is saved to the app's key list with the parameters passed, and no backup folder:
+    # the key path from the home folder or in full, the public file from the repository root.
+    $list = Get-KeyList $app
+    Assert ($list -and $list.SchemaVersion -eq 1 -and $list.Repository -eq 'Octo-Org/Sample.Repo' -and $list.Keys.Count -eq 1) "The one-off key was not saved to a new key list: $($result.Output)"
+    $saved = $list.Keys[0]
+    Assert (($saved.Keys | Sort-Object) -join ',' -eq 'AllowedSignersPath,Environment,KeyPath,SecretName') "The saved key has the fields $($saved.Keys -join ', ')."
+    Assert ($saved.SecretName -eq 'RELEASE_SIGNING_KEY' -and $saved.Environment -eq 'release' -and $saved.AllowedSignersPath -eq '.github/allowed_signers') 'The saved key does not hold the parameters.'
+    Assert ((Resolve-SavedPath $saved.KeyPath $app) -eq $key -and $saved.KeyPath -notmatch '\\') "The saved KeyPath $($saved.KeyPath) does not lead to $key."
+    $checks++
+
+    # Re-running the same one-off key reuses the key, changes nothing already in place and leaves the list.
     $before = (Get-FileHash $key).Hash
+    $listBefore = Get-FileHash (Join-Path $app '.github' 'ci-keys.json')
     Remove-Item (Join-Path $log 'gh.txt')
     $result = Invoke-Initialize $log $arguments -Backup $backup
     Assert ($result.ExitCode -eq 0) "Re-run failed: $($result.Output)"
@@ -154,6 +188,50 @@ try {
     Assert ((Get-FileHash $key).Hash -eq $before) 'The key changed on re-run.'
     Assert (-not ((Get-GhCall $log) -match '-X (PUT|POST)')) 'The re-run changed the environment.'
     Assert (@(Get-Content $signers).Count -eq 1) 'The re-run appended to allowed_signers again.'
+    Assert ((Get-FileHash (Join-Path $app '.github' 'ci-keys.json')).Hash -eq $listBefore.Hash) 'The re-run changed the key list.'
+    $checks++
+
+    # The saved list alone sets the key up again.
+    Remove-Item (Join-Path $log 'gh.txt')
+    $result = Invoke-Initialize $log -List -WorkingDirectory $app -Backup $backup
+    Assert ($result.ExitCode -eq 0 -and $result.Output -match 'Reusing existing key') "The saved list did not set up the key: $($result.Output)"
+    Assert ((Get-GhCall $log) -contains 'secret set RELEASE_SIGNING_KEY -R Octo-Org/Sample.Repo -e release') 'The saved list did not set the secret.'
+    $checks++
+
+    # A second one-off key is added to the list, after the first.
+    $result = Invoke-Initialize $log @('-SecretName', 'SECOND_KEY', '-KeyPath', (Join-Path $keys 'second'))
+    Assert ($result.ExitCode -eq 0) "A second one-off key failed: $($result.Output)"
+    $list = Get-KeyList $app
+    Assert ((@($list.Keys.SecretName) -join ',') -eq 'RELEASE_SIGNING_KEY,SECOND_KEY') "The second key was not added after the first: $(@($list.Keys.SecretName) -join ', ')"
+    Assert ($list.Keys[0].Environment -eq 'release') 'Adding a key changed the first one.'
+    $checks++
+
+    # A one-off key the list already holds with other settings is refused before anything happens.
+    $listBefore = Get-FileHash (Join-Path $app '.github' 'ci-keys.json')
+    Remove-Item (Join-Path $log 'gh.txt')
+    $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-Environment', 'staging', '-KeyPath', $key)
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'already lists RELEASE_SIGNING_KEY with another') "Other settings for a listed key were accepted: $($result.Output)"
+    Assert (-not (Get-GhCall $log)) 'A refused one-off key called gh.'
+    Assert ((Get-FileHash (Join-Path $app '.github' 'ci-keys.json')).Hash -eq $listBefore.Hash) 'A refused one-off key changed the list.'
+    $checks++
+
+    # A one-off key needs the app repository: not a folder outside one, not the Automation repository,
+    # not a list of another repository.
+    $log = New-Folder 'log'
+    $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', (Join-Path $keys 'never')) -WorkingDirectory $scratch
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match "is saved to \.github/ci-keys\.json") "A one-off key outside a repository was accepted: $($result.Output)"
+    $null = New-Item -ItemType Directory -Force (Join-Path $automation '.git')
+    $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', (Join-Path $keys 'never')) -WorkingDirectory $automation
+    Remove-Item -LiteralPath (Join-Path $automation '.git')
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'would be in the repository of this script') "A key list in the Automation repository was accepted: $($result.Output)"
+    Assert (-not (Test-Path (Join-Path $automation '.github'))) 'A key list was written to the Automation repository.'
+    $other = New-App
+    $null = New-Item -ItemType Directory (Join-Path $other '.github')
+    ConvertTo-Json @{ SchemaVersion = 1; Repository = 'Octo-Org/Other.Repo'; Keys = @(@{ SecretName = 'OTHER_KEY'; KeyPath = (Join-Path $keys 'other') }) } -Depth 5 |
+        Set-Content (Join-Path $other '.github' 'ci-keys.json')
+    $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', (Join-Path $keys 'never')) -WorkingDirectory $other
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'lists the keys of Octo-Org/Other.Repo') "A list of another repository was accepted: $($result.Output)"
+    Assert (-not (Get-GhCall $log) -and -not (Test-Path (Join-Path $keys 'never'))) 'A refused one-off key called gh or created a key.'
     $checks++
 
     # An environment restricted to protected branches is left as it is.
@@ -219,9 +297,10 @@ try {
     Assert (-not ((Get-GhCall $log) -match 'deploy-key add')) 'The deploy key was added twice.'
     $checks++
 
-    # A deploy key already present with other access is refused rather than left silently wrong.
+    # A deploy key already present with other access is refused rather than left silently wrong. Another
+    # app folder, so the list saved above does not refuse the changed settings first.
     $arguments = $arguments | Where-Object { $_ -ne '-DeployKeyWrite' }
-    $result = Invoke-Initialize $log $arguments
+    $result = Invoke-Initialize $log $arguments -WorkingDirectory (New-App)
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'with write access, not read-only') "A deploy key with other access was accepted: $($result.Output)"
     $checks++
 
@@ -238,21 +317,22 @@ try {
     $checks++
 
     # A -KeyPath starting with ~ means the home folder, not a folder named ~ under the current one.
-    $log = New-Folder 'log'; $work = New-Folder 'work'
+    $log = New-Folder 'log'
     $leaf = "ci-key-check-$([guid]::NewGuid().ToString('N'))"
     $homeKey = Join-Path $HOME '.keys' $leaf
     Set-Secret $log '_repository' 'RELEASE_SIGNING_KEY'
-    $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', "~/.keys/$leaf") -WorkingDirectory $work
+    $result = Invoke-Initialize $log @('-SecretName', 'RELEASE_SIGNING_KEY', '-KeyPath', "~/.keys/$leaf")
     Assert ($result.ExitCode -ne 0 -and $result.Output -match [regex]::Escape($homeKey)) "~ was not expanded to the home folder: $($result.Output)"
-    Assert (-not (Test-Path -LiteralPath $homeKey) -and -not (Test-Path -LiteralPath (Join-Path $work '~'))) 'A key was created for the ~ path.'
+    Assert (-not (Test-Path -LiteralPath $homeKey) -and -not (Test-Path -LiteralPath (Join-Path $log 'app' '~'))) 'A key was created for the ~ path.'
     $checks++
 
     # ECDSA P-256: creates the key, stores it, writes the public key PEM with CRLF, and reuses all of it.
     $log = New-Folder 'log'; $keys = New-Folder 'keys'; $backup = New-Folder 'backup'
     $key = Join-Path $keys 'sample-package-signing.pem'
-    $public = Join-Path $keys 'app' 'PackageSigningKey.pem'
+    $ecdsaApp = Join-Path $log 'app'
+    $public = Join-Path $ecdsaApp 'src' 'App' 'PackageSigningKey.pem'
     $arguments = @('-SecretName', 'UPDATER_PACKAGE_SIGNING_KEY', '-Environment', 'release', '-KeyType', 'ecdsa-p256',
-        '-KeyPath', $key, '-PublicKeyPath', $public)
+        '-KeyPath', $key, '-PublicKeyPath', 'src/App/PackageSigningKey.pem')
     $result = Invoke-Initialize $log $arguments -Backup $backup
     Assert ($result.ExitCode -eq 0) "ECDSA setup failed: $($result.Output)"
     $pem = Get-Content -LiteralPath $key -Raw
@@ -276,7 +356,7 @@ try {
     $log = New-Folder 'log'
     $other = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
     try { [IO.File]::WriteAllText($public, $other.ExportSubjectPublicKeyInfoPem()) } finally { $other.Dispose() }
-    $result = Invoke-Initialize $log $arguments
+    $result = Invoke-Initialize $log $arguments -WorkingDirectory $ecdsaApp
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'different public key') "A different public key file was overwritten: $($result.Output)"
     Assert (-not (Test-AnySecret $log)) 'The secret was set despite a different public key file.'
     $checks++

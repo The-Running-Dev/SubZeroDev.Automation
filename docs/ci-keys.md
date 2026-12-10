@@ -28,14 +28,23 @@ To set up one key from the list:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `-ConfigPath` | `.github/ci-keys.json` in the current folder | The key list to read |
+| `-ConfigPath` | `.github/ci-keys.json` in the current folder | The key list to read, or to save a new key to |
 | `-SecretName` | All keys | Sets up only the key with this `SecretName` |
 
-For a one-off key without a list, pass `-Repository` and `-SecretName`, plus any key field below except `BackupDirectory` as a parameter of the same name (`-DeployKeyWrite` is a switch). Relative paths then resolve from the current folder, and the backup folder is the Automation default.
+### Add a Key From the Command Line
+
+To add a key without editing the list, pass `-Repository` and `-SecretName`, plus any key field below except `BackupDirectory` as a parameter of the same name (`-DeployKeyWrite` is a switch). Run it from the app repository's root folder, or pass `-ConfigPath`:
 
 ```powershell
-& ./Initialize-CiKey.ps1 -Repository Octo-Org/Sample.App -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/sample.app-release-signing
+& ../SubZeroDev.Automation/Initialize-CiKey.ps1 -Repository Octo-Org/Sample.App -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/sample.app-release-signing
 ```
+
+Once the key is set up, the script adds it to the key list, and creates the list when it is missing. Later runs then need no parameters. Commit the list like any other change.
+
+- Only the parameters passed are saved. A relative path resolves from the current folder and is saved relative to the repository root; a path under the home folder is saved as `~/...`.
+- The same rules apply as for a listed key: `KeyPath` outside the repository, public-key files inside it.
+- The backup folder is the list's `BackupDirectory` when the list sets one, else the Automation default.
+- The script refuses, before anything happens, to run outside a repository root without `-ConfigPath`, to save to the Automation repository, to add to a list whose `Repository` differs, and to add a `SecretName` the list already holds with other settings. A key the list already holds with the same settings is set up and the list is left as it is.
 
 ## The Key List
 
@@ -80,7 +89,7 @@ The backup folder of a key is the first of:
 
 1. The key's `BackupDirectory`.
 2. The list's `BackupDirectory`.
-3. `BackupDirectory` in [ci-keys.defaults.json](../ci-keys.defaults.json) beside the script: `E:\`, the offline backup drive. A one-off key always uses this one.
+3. `BackupDirectory` in [ci-keys.defaults.json](../ci-keys.defaults.json) beside the script: `E:\`, the offline backup drive.
 
 `SKIP` means the key is already backed up. The script stops when the folder does not exist, so plug in the drive first.
 

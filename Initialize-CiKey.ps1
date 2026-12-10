@@ -8,8 +8,9 @@ public-key file. Safe to re-run.
 
 .DESCRIPTION
 Run it from an app repository's folder: it reads the keys to set up from .github/ci-keys.json there.
-Pass -SecretName to set up one key from that list, or -ConfigPath to read another file. For a one-off
-key without a list, pass -Repository and -SecretName with the key's settings as parameters.
+Pass -SecretName to set up one key from that list, or -ConfigPath to read another file. For a key not
+listed yet, pass -Repository and -SecretName with the key's settings as parameters: once it is set up,
+the key is added to the list (created when missing), so later runs need no parameters.
 
 The backup folder comes from the key's BackupDirectory, else the list's BackupDirectory, else
 ci-keys.defaults.json next to this script. SKIP means the key is already backed up.
@@ -32,12 +33,14 @@ one any branch can deploy from is restricted to Branch. Without Environment it i
 ../SubZeroDev.Automation/Initialize-CiKey.ps1 -SecretName RELEASE_SIGNING_KEY
 
 .EXAMPLE
-./Initialize-CiKey.ps1 -Repository owner/app -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/app-release-signing
+../SubZeroDev.Automation/Initialize-CiKey.ps1 -Repository owner/app -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/app-release-signing
 #>
 [CmdletBinding(DefaultParameterSetName = 'Config')]
 param(
-    # The key list. Defaults to .github/ci-keys.json in the current folder.
-    [Parameter(ParameterSetName = 'Config')][string]$ConfigPath,
+    # The key list to read, or with -Repository to save the key to. Defaults to .github/ci-keys.json in
+    # the current folder.
+    [Parameter(ParameterSetName = 'Config')]
+    [Parameter(ParameterSetName = 'Key')][string]$ConfigPath,
     # With a key list, sets up only this key. With -Repository, the secret to set up.
     [Parameter(ParameterSetName = 'Config')]
     [Parameter(ParameterSetName = 'Key', Mandatory)]
@@ -365,6 +368,7 @@ function Initialize-Key {
         }
         else {
             $separator = $existing -and -not $existing.EndsWith("`n") ? "`n" : ''
+            New-Item -ItemType Directory -Force (Split-Path $AllowedSignersPath) | Out-Null
             [IO.File]::AppendAllText($AllowedSignersPath, "$separator$signer`n")
             Write-Host "Added the key to $AllowedSignersPath"
         }
@@ -393,44 +397,93 @@ if (Test-Path -LiteralPath $defaultsPath) {
     if ($defaultBackup -and $defaultBackup -ne 'SKIP') { $defaultBackup = Resolve-SettingPath $defaultBackup $PSScriptRoot }
 }
 
-# Every key is checked before the first one is set up, so a typo cannot leave the setup half done.
-if ($PSCmdlet.ParameterSetName -eq 'Key') {
-    $setting = @{}
-    foreach ($name in $keyFields) {
-        if ($PSBoundParameters.ContainsKey($name) -and "$($PSBoundParameters[$name])") { $setting[$name] = $PSBoundParameters[$name] }
-    }
-    if ($PSBoundParameters.ContainsKey('DeployKeyWrite')) { $setting['DeployKeyWrite'] = [bool]$DeployKeyWrite }
-    $keys = @(Resolve-KeySetting -Setting $setting -Repository $Repository -BaseDirectory $PWD.Path -DefaultBackup $defaultBackup)
+# Paths in .github/ci-keys.json are relative to the repository root, not to .github.
+function Get-RepositoryRoot([string]$ConfigFile) {
+    $folder = Split-Path $ConfigFile
+    (Split-Path $folder -Leaf) -eq '.github' ? (Split-Path $folder) : $folder
 }
-else {
-    $configFile = $ConfigPath ? [IO.Path]::GetFullPath($ConfigPath, $PWD.Path) : (Join-Path $PWD.Path '.github' 'ci-keys.json')
-    if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
-        throw "No key list at $configFile. Run from the repository's folder, pass -ConfigPath, or pass -Repository and -SecretName for a one-off key."
-    }
-    $config = Read-JsonFile $configFile @('SchemaVersion', 'Repository', 'BackupDirectory', 'Keys')
-    $configFolder = Split-Path $configFile
-    # Paths in .github/ci-keys.json are relative to the repository root, not to .github.
-    $repositoryRoot = (Split-Path $configFolder -Leaf) -eq '.github' ? (Split-Path $configFolder) : $configFolder
-    $listRepository = Get-Setting $config 'Repository' $configFile
-    if (-not $listRepository -or $listRepository -notmatch $repositoryPattern) { throw "$configFile needs `"Repository`": `"owner/name`"." }
-    $listBackup = (Get-Setting $config 'BackupDirectory' $configFile) ?? $defaultBackup
-    $entries = $config['Keys']
-    if ($entries -isnot [Collections.IList] -or $entries.Count -eq 0) { throw "$configFile needs a non-empty `"Keys`" list." }
-    $keys = @()
+
+# Reads and checks a whole key list: its data, repository, root, backup folder and resolved keys.
+function Read-KeyList([string]$ConfigFile, [string]$DefaultBackup) {
+    $data = Read-JsonFile $ConfigFile @('SchemaVersion', 'Repository', 'BackupDirectory', 'Keys')
+    $root = Get-RepositoryRoot $ConfigFile
+    $repository = Get-Setting $data 'Repository' $ConfigFile
+    if (-not $repository -or $repository -notmatch $repositoryPattern) { throw "$ConfigFile needs `"Repository`": `"owner/name`"." }
+    $backup = (Get-Setting $data 'BackupDirectory' $ConfigFile) ?? $DefaultBackup
+    $entries = $data['Keys']
+    if ($entries -isnot [Collections.IList] -or $entries.Count -eq 0) { throw "$ConfigFile needs a non-empty `"Keys`" list." }
+    $resolved = @()
     $seen = @{}
     for ($index = 0; $index -lt $entries.Count; $index++) {
         $entry = $entries[$index]
-        $where = "$configFile Keys[$index]"
+        $where = "$ConfigFile Keys[$index]"
         if ($entry -isnot [Collections.IDictionary]) { throw "$where must be a JSON object." }
         Assert-KnownField $entry $keyFields $where
         $setting = @{}
         foreach ($name in $entry.PSBase.Keys) { $setting[$name] = Get-Setting $entry $name $where }
-        $key = Resolve-KeySetting -Setting $setting -Repository $listRepository -BaseDirectory $repositoryRoot `
-            -RepositoryRoot $repositoryRoot -DefaultBackup $listBackup -Where $where
-        if ($seen.ContainsKey($key.SecretName)) { throw "$configFile lists $($key.SecretName) twice." }
+        $key = Resolve-KeySetting -Setting $setting -Repository $repository -BaseDirectory $root `
+            -RepositoryRoot $root -DefaultBackup $backup -Where $where
+        if ($seen.ContainsKey($key.SecretName)) { throw "$ConfigFile lists $($key.SecretName) twice." }
         $seen[$key.SecretName] = $true
-        $keys += $key
+        $resolved += $key
     }
+    @{ Data = $data; Repository = $repository; Root = $root; Backup = $backup; Keys = $resolved }
+}
+
+# The form a one-off path is saved in: under the home folder as ~/..., inside the repository relative
+# to its root, anywhere else in full. Forward slashes keep the list the same on every machine.
+function ConvertTo-StoredPath([string]$Path, [string]$Root) {
+    if (Test-InsideFolder $Path $Root) { return [IO.Path]::GetRelativePath($Root, $Path).Replace('\', '/') }
+    if (Test-InsideFolder $Path $HOME) { return "~/$([IO.Path]::GetRelativePath($HOME, $Path).Replace('\', '/'))" }
+    $Path
+}
+
+# Every key is checked before the first one is set up, so a typo cannot leave the setup half done.
+$configFile = $ConfigPath ? [IO.Path]::GetFullPath($ConfigPath, $PWD.Path) : (Join-Path $PWD.Path '.github' 'ci-keys.json')
+$saveEntry = $null
+if ($PSCmdlet.ParameterSetName -eq 'Key') {
+    # A one-off key is saved to the repository's key list once it is set up, so the next run needs no
+    # parameters. Without -ConfigPath that list is .github/ci-keys.json of the repository root here.
+    if (-not $ConfigPath -and -not (Test-Path -LiteralPath (Join-Path $PWD.Path '.git'))) {
+        throw "A one-off key is saved to .github/ci-keys.json of the repository it is for. Run it from that repository's root folder, or pass -ConfigPath."
+    }
+    $root = Get-RepositoryRoot $configFile
+    if (Test-InsideFolder $PSScriptRoot $root) { throw "$configFile would be in the repository of this script, not of $Repository. Run it from the app repository's root folder, or pass -ConfigPath." }
+    $list = (Test-Path -LiteralPath $configFile) ? (Read-KeyList $configFile $defaultBackup) : $null
+    if ($list -and $list.Repository -ne $Repository) { throw "$configFile lists the keys of $($list.Repository), not $Repository." }
+
+    $entry = [ordered]@{}
+    foreach ($name in $keyFields) {
+        if (-not $PSBoundParameters.ContainsKey($name)) { continue }
+        $value = $PSBoundParameters[$name]
+        if ($name -eq 'DeployKeyWrite') {
+            if ($value) { $entry[$name] = $true }
+        }
+        elseif ("$value") {
+            $entry[$name] = $name -like '*Path' ? (ConvertTo-StoredPath (Resolve-SettingPath $value $PWD.Path) $root) : $value
+        }
+    }
+    $setting = @{}
+    foreach ($name in $entry.Keys) { $setting[$name] = $entry[$name] }
+    $key = Resolve-KeySetting -Setting $setting -Repository $Repository -BaseDirectory $root -RepositoryRoot $root `
+        -DefaultBackup ($list ? $list.Backup : $defaultBackup)
+    $listed = $list ? ($list.Keys | Where-Object { $_.SecretName -eq $SecretName } | Select-Object -First 1) : $null
+    if ($listed) {
+        $different = @($key.Keys | Where-Object { "$($key[$_])" -ne "$($listed[$_])" })
+        if ($different) {
+            throw "$configFile already lists $SecretName with another $($different -join ', '). Run without -Repository to set it up as listed, or change the list."
+        }
+    }
+    else {
+        $saveEntry = $entry
+    }
+    $keys = @($key)
+}
+else {
+    if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
+        throw "No key list at $configFile. Run from the repository's root folder, pass -ConfigPath, or pass -Repository and -SecretName for a one-off key."
+    }
+    $keys = @((Read-KeyList $configFile $defaultBackup).Keys)
     if ($SecretName) {
         $keys = @($keys | Where-Object { $_.SecretName -eq $SecretName })
         if (-not $keys) { throw "$configFile lists no key named $SecretName." }
@@ -441,3 +494,14 @@ gh auth status *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Run gh auth login first.' }
 
 foreach ($key in $keys) { Initialize-Key @key }
+
+if ($saveEntry) {
+    $data = $list ? $list.Data : [ordered]@{ SchemaVersion = 1; Repository = $Repository; Keys = @() }
+    $data['Keys'] = @($data['Keys']) + ,$saveEntry
+    New-Item -ItemType Directory -Force (Split-Path $configFile) | Out-Null
+    # Written beside the list and then moved over it, so an interrupted write cannot leave half a list.
+    $temporary = "$configFile.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $data -Depth 5) + [Environment]::NewLine)
+    Move-Item -LiteralPath $temporary -Destination $configFile -Force
+    Write-Host "Saved $SecretName to $configFile"
+}
