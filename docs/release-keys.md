@@ -1,10 +1,10 @@
-# CI Keys
+# Release Keys
 
 [Back to the README](../README.md)
 
-`Initialize-CiKey.ps1` is a one-time maintainer setup for the private keys that only CI uses: a release-tag signing key, an updater package signing key, or a deploy key that lets a release job push to another repository. For each key it creates the key or reuses an existing one, copies it to an offline backup, and stores it as a GitHub Actions secret. Optionally, it adds the public half as a deploy key on another repository, appends it to an `allowed_signers` file, or writes it to a public-key file in the app repository. Re-running it is safe and changes nothing already in place.
+`Initialize-ReleaseKey.ps1` is a one-time maintainer setup for the private keys that release workflows use in CI: a release-tag signing key, an updater package signing key, or a deploy key that lets a release job push to another repository. For each key it creates the key or reuses an existing one, copies it to an offline backup, and stores it as a GitHub Actions secret. Optionally, it adds the public half as a deploy key on another repository, appends it to an `allowed_signers` file, or writes it to a public-key file in the app repository. Re-running it is safe and changes nothing already in place.
 
-Each app repository lists its keys in `.github/ci-keys.json`. The list holds names and paths only, never a key, so it is committed and reviewed like any other file.
+Each app repository lists its keys in `.github/release-keys.json`. The list holds names and paths only, never a key, so it is committed and reviewed like any other file.
 
 ## Before You Run It
 
@@ -17,18 +17,18 @@ Each app repository lists its keys in `.github/ci-keys.json`. The list holds nam
 From the app repository's folder, with this repository checked out beside it:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-CiKey.ps1
+& ../SubZeroDev.Automation/Initialize-ReleaseKey.ps1
 ```
 
 To set up one key from the list:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-CiKey.ps1 -SecretName RELEASE_SIGNING_KEY
+& ../SubZeroDev.Automation/Initialize-ReleaseKey.ps1 -SecretName RELEASE_SIGNING_KEY
 ```
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `-ConfigPath` | `.github/ci-keys.json` in the current folder | The key list to read, or to save a new key to |
+| `-ConfigPath` | `.github/release-keys.json` in the current folder | The key list to read, or to save a new key to |
 | `-SecretName` | All keys | Sets up only the key with this `SecretName` |
 
 ### Add a Key From the Command Line
@@ -36,7 +36,7 @@ To set up one key from the list:
 To add a key without editing the list, pass `-Repository` and `-SecretName`, plus any key field below except `BackupDirectory` as a parameter of the same name (`-DeployKeyWrite` is a switch). Run it from the app repository's root folder, or pass `-ConfigPath`:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-CiKey.ps1 -Repository Octo-Org/Sample.App -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/sample.app-release-signing
+& ../SubZeroDev.Automation/Initialize-ReleaseKey.ps1 -Repository Octo-Org/Sample.App -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/sample.app-release-signing
 ```
 
 Once the key is set up, the script adds it to the key list, and creates the list when it is missing. Later runs then need no parameters. Commit the list like any other change.
@@ -48,7 +48,7 @@ Once the key is set up, the script adds it to the key list, and creates the list
 
 ## The Key List
 
-See [examples/ci-keys.json](../examples/ci-keys.json) for a list with all three kinds of key.
+See [examples/release-keys.json](../examples/release-keys.json) for a list with all three kinds of key.
 
 | Field | Type | Default or requirement |
 |---|---|---|
@@ -89,7 +89,7 @@ The backup folder of a key is the first of:
 
 1. The key's `BackupDirectory`.
 2. The list's `BackupDirectory`.
-3. `BackupDirectory` in [ci-keys.defaults.json](../ci-keys.defaults.json) beside the script: `E:\`, the offline backup drive.
+3. `BackupDirectory` in [release-keys.defaults.json](../release-keys.defaults.json) beside the script: `E:\`, the offline backup drive.
 
 `SKIP` means the key is already backed up. The script stops when the folder does not exist, so plug in the drive first.
 
@@ -113,7 +113,7 @@ For each key:
 
 Set `KeyPath` to the existing key so it is reused unchanged; a new key breaks every installed app (package signing) or every past tag (`allowed_signers`).
 
-A repository secret plus a write deploy key on the distribution repository, backed up to the default drive (`SubZeroDev.Licensing/.github/ci-keys.json`):
+A repository secret plus a write deploy key on the distribution repository, backed up to the default drive (`SubZeroDev.Licensing/.github/release-keys.json`):
 
 ```json
 {
@@ -132,7 +132,7 @@ A repository secret plus a write deploy key on the distribution repository, back
 }
 ```
 
-Release-tag signing in the `release` environment, with the `allowed_signers` line in the app repository (`SubZeroDev.HollowMoon/.github/ci-keys.json`):
+Release-tag signing in the `release` environment, with the `allowed_signers` line in the app repository (`SubZeroDev.HollowMoon/.github/release-keys.json`):
 
 ```json
 {
@@ -150,7 +150,7 @@ Release-tag signing in the `release` environment, with the `allowed_signers` lin
 }
 ```
 
-Updater package signing with the public key embedded in the app (`SubZeroDev.HotCorners/.github/ci-keys.json`):
+Updater package signing with the public key embedded in the app (`SubZeroDev.HotCorners/.github/release-keys.json`):
 
 ```json
 {
@@ -178,5 +178,5 @@ The script never replaces a stored secret with a new key. To rotate, move the ol
 The checks run a copy of the script against a fake `gh` on `PATH`, with every key, key list and backup in a scratch folder under the temp directory. Nothing reaches GitHub or `~/.keys`.
 
 ```powershell
-pwsh -NoProfile -File ./tests/Test-CiKey.ps1
+pwsh -NoProfile -File ./tests/Test-ReleaseKey.ps1
 ```

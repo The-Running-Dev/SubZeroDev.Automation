@@ -1,19 +1,19 @@
 #requires -Version 7.6
 <#
 .SYNOPSIS
-One-time maintainer setup for the private keys that only CI uses. Creates (or reuses) each key outside
+One-time maintainer setup for the private keys that release workflows use in CI. Creates (or reuses) each key outside
 the repository, copies it to an offline backup, stores it as a GitHub Actions secret and, optionally,
 adds its public half as a deploy key on another repository, to an allowed_signers file or to a
 public-key file. Safe to re-run.
 
 .DESCRIPTION
-Run it from an app repository's folder: it reads the keys to set up from .github/ci-keys.json there.
+Run it from an app repository's folder: it reads the keys to set up from .github/release-keys.json there.
 Pass -SecretName to set up one key from that list, or -ConfigPath to read another file. For a key not
 listed yet, pass -Repository and -SecretName with the key's settings as parameters: once it is set up,
 the key is added to the list (created when missing), so later runs need no parameters.
 
 The backup folder comes from the key's BackupDirectory, else the list's BackupDirectory, else
-ci-keys.defaults.json next to this script. SKIP means the key is already backed up.
+release-keys.defaults.json next to this script. SKIP means the key is already backed up.
 
 Run it on the maintainer's machine, signed in with `gh auth login` as an admin of every repository it
 touches. The private key is piped to `gh secret set` on stdin, so it never appears on screen, in the
@@ -27,17 +27,17 @@ With Environment the secret is an environment secret: the environment is created
 one any branch can deploy from is restricted to Branch. Without Environment it is a repository secret.
 
 .EXAMPLE
-../SubZeroDev.Automation/Initialize-CiKey.ps1
+../SubZeroDev.Automation/Initialize-ReleaseKey.ps1
 
 .EXAMPLE
-../SubZeroDev.Automation/Initialize-CiKey.ps1 -SecretName RELEASE_SIGNING_KEY
+../SubZeroDev.Automation/Initialize-ReleaseKey.ps1 -SecretName RELEASE_SIGNING_KEY
 
 .EXAMPLE
-../SubZeroDev.Automation/Initialize-CiKey.ps1 -Repository owner/app -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/app-release-signing
+../SubZeroDev.Automation/Initialize-ReleaseKey.ps1 -Repository owner/app -SecretName RELEASE_SIGNING_KEY -Environment release -KeyPath ~/.keys/app-release-signing
 #>
 [CmdletBinding(DefaultParameterSetName = 'Config')]
 param(
-    # The key list to read, or with -Repository to save the key to. Defaults to .github/ci-keys.json in
+    # The key list to read, or with -Repository to save the key to. Defaults to .github/release-keys.json in
     # the current folder.
     [Parameter(ParameterSetName = 'Config')]
     [Parameter(ParameterSetName = 'Key')][string]$ConfigPath,
@@ -67,7 +67,7 @@ $repositoryPattern = '^[^/\s]+/[^/\s]+$'
 $secretNamePattern = '^[A-Za-z_][A-Za-z0-9_]*$'
 $keyFields = @('SecretName', 'KeyType', 'KeyPath', 'Environment', 'Branch', 'Principal', 'DeployKeyRepository',
     'DeployKeyTitle', 'DeployKeyWrite', 'AllowedSignersPath', 'PublicKeyPath', 'BackupDirectory')
-$defaultsPath = Join-Path $PSScriptRoot 'ci-keys.defaults.json'
+$defaultsPath = Join-Path $PSScriptRoot 'release-keys.defaults.json'
 
 function Read-JsonFile([string]$Path, [string[]]$Fields) {
     try { $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable }
@@ -346,7 +346,7 @@ function Initialize-Key {
         }
         else {
             # gh reads the key from a file; the public half is not secret, so a temporary file is fine.
-            $folder = Join-Path ([IO.Path]::GetTempPath()) "ci-key-$([guid]::NewGuid().ToString('N'))"
+            $folder = Join-Path ([IO.Path]::GetTempPath()) "release-key-$([guid]::NewGuid().ToString('N'))"
             New-Item -ItemType Directory $folder | Out-Null
             try {
                 $file = Join-Path $folder 'deploy-key.pub'
@@ -397,7 +397,7 @@ if (Test-Path -LiteralPath $defaultsPath) {
     if ($defaultBackup -and $defaultBackup -ne 'SKIP') { $defaultBackup = Resolve-SettingPath $defaultBackup $PSScriptRoot }
 }
 
-# Paths in .github/ci-keys.json are relative to the repository root, not to .github.
+# Paths in .github/release-keys.json are relative to the repository root, not to .github.
 function Get-RepositoryRoot([string]$ConfigFile) {
     $folder = Split-Path $ConfigFile
     (Split-Path $folder -Leaf) -eq '.github' ? (Split-Path $folder) : $folder
@@ -439,13 +439,13 @@ function ConvertTo-StoredPath([string]$Path, [string]$Root) {
 }
 
 # Every key is checked before the first one is set up, so a typo cannot leave the setup half done.
-$configFile = $ConfigPath ? [IO.Path]::GetFullPath($ConfigPath, $PWD.Path) : (Join-Path $PWD.Path '.github' 'ci-keys.json')
+$configFile = $ConfigPath ? [IO.Path]::GetFullPath($ConfigPath, $PWD.Path) : (Join-Path $PWD.Path '.github' 'release-keys.json')
 $saveEntry = $null
 if ($PSCmdlet.ParameterSetName -eq 'Key') {
     # A one-off key is saved to the repository's key list once it is set up, so the next run needs no
-    # parameters. Without -ConfigPath that list is .github/ci-keys.json of the repository root here.
+    # parameters. Without -ConfigPath that list is .github/release-keys.json of the repository root here.
     if (-not $ConfigPath -and -not (Test-Path -LiteralPath (Join-Path $PWD.Path '.git'))) {
-        throw "A one-off key is saved to .github/ci-keys.json of the repository it is for. Run it from that repository's root folder, or pass -ConfigPath."
+        throw "A one-off key is saved to .github/release-keys.json of the repository it is for. Run it from that repository's root folder, or pass -ConfigPath."
     }
     $root = Get-RepositoryRoot $configFile
     if (Test-InsideFolder $PSScriptRoot $root) { throw "$configFile would be in the repository of this script, not of $Repository. Run it from the app repository's root folder, or pass -ConfigPath." }

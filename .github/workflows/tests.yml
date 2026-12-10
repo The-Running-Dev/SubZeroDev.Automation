@@ -38,6 +38,6 @@ jobs:
         run: |
           $PSVersionTable.PSVersion
           ./tests/Test-Runner.ps1
-      - name: CI key checks
+      - name: Release key checks
         shell: pwsh
-        run: ./tests/Test-CiKey.ps1
+        run: ./tests/Test-ReleaseKey.ps1
