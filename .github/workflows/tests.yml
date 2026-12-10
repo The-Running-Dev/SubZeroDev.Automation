@@ -1,0 +1,43 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # The scripts need PowerShell 7.6. A runner image with an older one gets the latest 7.6 release.
+      - name: Install PowerShell 7.6
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion -ge [version]'7.6') { "PowerShell $($PSVersionTable.PSVersion) is installed."; return }
+          $tag = gh release list --repo PowerShell/PowerShell --exclude-pre-releases --limit 50 --json tagName --jq '[.[].tagName | select(startswith("v7.6."))][0]'
+          if (-not $tag) { throw 'No PowerShell 7.6 release found.' }
+          $folder = Join-Path $env:RUNNER_TEMP 'powershell'
+          gh release download $tag --repo PowerShell/PowerShell --pattern '*-win-x64.msi' --dir $folder
+          $msi = (Get-ChildItem -LiteralPath $folder -Filter '*.msi' | Select-Object -First 1).FullName
+          $process = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The PowerShell installer exited with $($process.ExitCode)." }
+          "$env:ProgramFiles\PowerShell\7" | Out-File -LiteralPath $env:GITHUB_PATH -Append
+      - name: Runner checks
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion
+          ./tests/Test-Runner.ps1
+      - name: CI key checks
+        shell: pwsh
+        run: ./tests/Test-CiKey.ps1
