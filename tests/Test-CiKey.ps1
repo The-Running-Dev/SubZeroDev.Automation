@@ -457,3 +457,5 @@ finally {
     }
 }
 Write-Host "CI key checks passed ($checks cases)."
+# The last refused run leaves a non-zero LASTEXITCODE, which a pwsh -Command host would report as failure.
+exit 0
