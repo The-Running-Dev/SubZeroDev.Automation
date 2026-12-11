@@ -276,6 +276,17 @@ function Send-VirtualText($vm, [string]$value) {
     $null = Invoke-VirtualMethod $keyboard TypeText @{ asciiText = $value }
 }
 
+function Get-ThumbnailPixelOffset([byte[]]$bytes, [int]$width, [int]$height) {
+    # CIM returns the thumbnail as an octet string: a 4-byte big-endian length that counts
+    # itself, then the RGB565 pixels. Accept a bare pixel buffer too.
+    $pixelLength = $width * 2 * $height
+    if (-not $width -or -not $height -or -not $bytes) { throw 'Hyper-V returned an invalid screenshot.' }
+    if ($bytes.Length -eq $pixelLength) { return 0 }
+    $prefix = ([long]$bytes[0] -shl 24) + ([long]$bytes[1] -shl 16) + ([long]$bytes[2] -shl 8) + [long]$bytes[3]
+    if ($bytes.Length -eq $pixelLength + 4 -and $prefix -eq $bytes.Length) { return 4 }
+    throw "Hyper-V returned an invalid screenshot ($($bytes.Length) bytes for ${width}x$height)."
+}
+
 function Save-VirtualScreen($vm, [string]$path) {
     Add-Type -AssemblyName System.Drawing
     $settings = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_VirtualSystemSettingData |
@@ -287,13 +298,13 @@ function Save-VirtualScreen($vm, [string]$path) {
     $shot = Invoke-VirtualMethod $service GetVirtualSystemThumbnailImage @{ TargetSystem = $settings; WidthPixels = $width; HeightPixels = $height }
     $bytes = [byte[]]$shot.ImageData
     $rowLength = [int]$width * 2
-    if (-not $width -or -not $height -or $bytes.Length -ne $rowLength * $height) { throw 'Hyper-V returned an invalid screenshot.' }
+    $offset = Get-ThumbnailPixelOffset $bytes $width $height
     $bitmap = [Drawing.Bitmap]::new($width,$height,[Drawing.Imaging.PixelFormat]::Format16bppRgb565)
     try {
         $locked = $bitmap.LockBits([Drawing.Rectangle]::new(0,0,$width,$height),'WriteOnly',$bitmap.PixelFormat)
         try {
             for ($row = 0; $row -lt $height; $row++) {
-                [Runtime.InteropServices.Marshal]::Copy($bytes,$row*$rowLength,[IntPtr]::Add($locked.Scan0,$row*$locked.Stride),$rowLength)
+                [Runtime.InteropServices.Marshal]::Copy($bytes,$offset+$row*$rowLength,[IntPtr]::Add($locked.Scan0,$row*$locked.Stride),$rowLength)
             }
         } finally { $bitmap.UnlockBits($locked) }
         $bitmap.Save($path,[Drawing.Imaging.ImageFormat]::Png)
