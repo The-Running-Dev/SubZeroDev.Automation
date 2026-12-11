@@ -14,6 +14,8 @@ $null = New-Item -ItemType Directory -Path $scratch
 # A copy of the script, so each check can write its own release-keys.defaults.json beside it.
 $automation = New-Item -ItemType Directory -Path (Join-Path $scratch 'automation')
 Copy-Item -LiteralPath (Join-Path $root 'Initialize-ReleaseKey.ps1') -Destination $automation
+$null = New-Item -ItemType Directory -Path (Join-Path $automation 'internal')
+Copy-Item -LiteralPath (Join-Path $root 'internal' 'Settings.ps1') -Destination (Join-Path $automation 'internal')
 $script = Join-Path $automation 'Initialize-ReleaseKey.ps1'
 $defaults = Join-Path $automation 'release-keys.defaults.json'
 $stubs = New-Item -ItemType Directory -Path (Join-Path $scratch 'stubs')
