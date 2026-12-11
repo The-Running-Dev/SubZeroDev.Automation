@@ -169,14 +169,50 @@ Updater package signing with the public key embedded in the app (`SubZeroDev.Hot
 }
 ```
 
+## Start the Release
+
+`Start-Release.ps1` starts the release workflow once the keys are in place. From the app repository's folder:
+
+```powershell
+& ../SubZeroDev.Automation/Start-Release.ps1
+```
+
+It checks everything first, and starts nothing when a check fails:
+
+1. Each key in the list: the secret exists in its scope, and the deploy key exists on `DeployKeyRepository` with the access the list asks for. The deploy key is matched by key when the private key is at `KeyPath` on this machine, else by `DeployKeyTitle`.
+2. The workflow at the ref has a `workflow_dispatch` trigger and the version input. A job that reads an environment secret but does not name that environment gets a warning: it would see an empty secret.
+3. The version: the one property whose name ends in `ReleaseVersion` in `Directory.Build.props` at the ref, else `Version`. It is read from GitHub, not from the checkout, so it is what the workflow sees. A `-Version` that differs from it is refused.
+
+Then it dispatches the workflow with `version=<version>`, finds the new run and watches it until it ends. The script fails when the run fails, and prints the run URL either way.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `-ConfigPath` | `.github/release-keys.json` in the current folder | The key list to check. Without one, pass `-Repository`; no key is checked |
+| `-Repository` | The list's `Repository` | `owner/name` of the repository to release |
+| `-Version` | Read from `-VersionFile` | The release version. Must match the file when the file has one |
+| `-Workflow` | `release.yml` | The workflow file under `.github/workflows` |
+| `-Ref` | `main` | The branch, tag or commit to release |
+| `-VersionFile` | `Directory.Build.props` | The MSBuild file that holds the version |
+| `-VersionProperty` | The `*ReleaseVersion` property, else `Version` | Needed when the file has several `*ReleaseVersion` properties |
+| `-VersionInput` | `version` | The workflow input that takes the version |
+| `-InitializeKeys` | Off | Runs `Initialize-ReleaseKey.ps1` on the list first, so one command sets up the keys and releases |
+| `-NoWatch` | Off | Returns once the run has started |
+| `-WhatIf` | Off | Runs every check and starts nothing |
+
+First release of an app whose keys are not set up yet, backing up to the default drive:
+
+```powershell
+& ../SubZeroDev.Automation/Start-Release.ps1 -InitializeKeys
+```
 ## Rotate a Key
 
 The script never replaces a stored secret with a new key. To rotate, move the old key file away, delete the secret (`gh secret delete <name> -R <owner/name>`, plus `-e <environment>` for an environment secret), delete the old deploy key and public-key file where used, then run the script again. Keep the old public key in `allowed_signers` so past tags still verify.
 
 ## Test the Script
 
-The checks run a copy of the script against a fake `gh` on `PATH`, with every key, key list and backup in a scratch folder under the temp directory. Nothing reaches GitHub or `~/.keys`.
+The checks run a copy of each script against a fake `gh` on `PATH`, with every key, key list and backup in a scratch folder under the temp directory. Nothing reaches GitHub or `~/.keys`.
 
 ```powershell
 pwsh -NoProfile -File ./tests/Test-ReleaseKey.ps1
+pwsh -NoProfile -File ./tests/Test-StartRelease.ps1
 ```
