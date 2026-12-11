@@ -157,9 +157,11 @@ try {
                 }
                 Clear-GuestAutoLogon $session
                 $guestEvidence = New-Item -ItemType Directory -Path (Join-Path $directory 'guest-evidence') -Force
-                Copy-Item -FromSession $session -LiteralPath "$guestRoot\output\Administrator" -Destination $guestEvidence.FullName -Recurse
-                if ($StandardCredential) {
-                    Copy-Item -FromSession $session -LiteralPath "$guestRoot\output\Standard" -Destination $guestEvidence.FullName -Recurse
+                $collected = @('Administrator') + @(if ($StandardCredential) { 'Standard' })
+                foreach ($collectedAccount in $collected) {
+                    foreach ($skipped in Copy-GuestEvidence $session $guestRoot $collectedAccount $guestEvidence.FullName) {
+                        $errors.Add("Evidence file could not be read: $skipped")
+                    }
                 }
                 foreach ($result in $results | Where-Object Status -eq 'Passed') {
                     $relative = "$($result.Account)/$($result.Id)/result.json"

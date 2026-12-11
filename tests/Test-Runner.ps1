@@ -86,6 +86,27 @@ try {
     $fault = try { Read-Scenario $badPath; $null } catch { $_.Exception.Message }
     Assert ("$fault" -like '*Credential as its first prompt answer*') 'An elevated standard step without a credentials prompt was accepted.'
 
+    & {
+        # A timed-out installer keeps msi.log open for writing; the rest of the step's evidence must still be copied.
+        function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) & $ScriptBlock @ArgumentList }
+        function Copy-Item { param($FromSession, $LiteralPath, $Destination, [switch]$Recurse) Microsoft.PowerShell.Management\Copy-Item -LiteralPath $LiteralPath -Destination $Destination -Recurse }
+        $guestRoot = Join-Path $scratch 'collect-guest'
+        $stepOutput = New-Item -ItemType Directory -Path (Join-Path $guestRoot 'output/Administrator/step') -Force
+        Set-Content -LiteralPath (Join-Path $stepOutput.FullName 'result.json') -Value '{}'
+        $log = [IO.File]::Open((Join-Path $stepOutput.FullName 'msi.log'),'Create','Write','Read')
+        $denied = [IO.File]::Open((Join-Path $stepOutput.FullName 'held.bin'),'Create','Write','None')
+        try {
+            $bytes = [Text.Encoding]::ASCII.GetBytes('installer still running')
+            $log.Write($bytes,0,$bytes.Length); $log.Flush()
+            $destination = New-Item -ItemType Directory -Path (Join-Path $scratch 'collect-host') -Force
+            $skipped = @(Copy-GuestEvidence 'test' $guestRoot 'Administrator' $destination.FullName)
+            $copied = Join-Path $destination.FullName 'Administrator/step'
+            Assert (Test-Path -LiteralPath (Join-Path $copied 'result.json')) 'Evidence beside a locked log was not copied.'
+            Assert ((Get-Content -LiteralPath (Join-Path $copied 'msi.log') -Raw) -eq 'installer still running') 'A log held open for writing was not copied.'
+            Assert ($skipped.Count -eq 1 -and $skipped[0] -like '*held.bin*') 'An unreadable evidence file was not reported.'
+        } finally { $log.Dispose(); $denied.Dispose() }
+    }
+
     function Invoke-Command {
         param($Session, $ArgumentList, $ScriptBlock)
         if ($ScriptBlock.ToString().Contains('Set-Content')) {
