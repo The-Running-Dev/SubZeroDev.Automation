@@ -11,12 +11,12 @@
 | `-ScenarioPath` | All | String | `windows-vm.json` in the current PowerShell directory. Accepts JSON and PowerShell data files (`.psd1`) |
 | `-ValidateOnly` | Validation | Switch | Selects validation mode. Prints the scenario name, ordered step IDs, and package names |
 | `-Preflight` | Preflight | Switch | Checks Hyper-V devices, the checkpoint name, PowerShell Direct, guest UAC policy, local account membership, and initialized desktop profiles on the running fixture |
-| `-VMName` | Run and preflight | String | Required. Exact name of one local Hyper-V VM |
-| `-Checkpoint` | Run and preflight | String | `clean`. Exact name of one existing checkpoint on the target VM |
+| `-VMName` | Run and preflight | String | `VMName` in [vm.defaults.json](vm-defaults.md), else required. Exact name of one local Hyper-V VM |
+| `-Checkpoint` | Run and preflight | String | `Checkpoint` in [vm.defaults.json](vm-defaults.md), else `clean`. Exact name of one existing checkpoint on the target VM |
 | `-AdminCredential` | Run and preflight | PSCredential | Required. Named local guest administrator with a nonempty password. Used for PowerShell Direct and administrator operations |
 | `-StandardCredential` | Run and preflight | PSCredential | Required if any step uses `Account: Standard`. Must name a distinct guest-local standard user |
 | `-DisposableVm` | Run | Switch | Required. Acknowledges that the runner restores the target VM and discards its post-checkpoint state |
-| `-ResultsDirectory` | Run | String | `vm-results` under the current PowerShell directory. Use an absolute path for a different output location |
+| `-ResultsDirectory` | Run | String | `ResultsDirectory` in [vm.defaults.json](vm-defaults.md), else `vm-results`. A relative path is under the current PowerShell directory. Use an absolute path for a different output location |
 
 Use unqualified local guest account names in both credentials. The runner accepts up to 20 letters, digits, periods, underscores or hyphens in an account name.
 

@@ -19,6 +19,13 @@ function Read-Scenario([string]$path) {
         '.psd1' { Import-PowerShellDataFile -LiteralPath $file.FullName }
         default { throw "Scenario '$path' must have a .json or .psd1 extension." }
     }
+    # A misspelled top-level field would otherwise be ignored silently.
+    if ($data -is [System.Collections.IDictionary]) {
+        $fields = 'SchemaVersion','Name','Steps','Variables','Packages'
+        foreach ($key in $data.Keys) {
+            if ($key -cnotin $fields) { throw "Scenario '$path' has an unknown field '$key'. Known fields: $($fields -join ', ')." }
+        }
+    }
     if ($data -isnot [System.Collections.IDictionary] -or $data['SchemaVersion'] -ne 1 -or
         $data['Name'] -isnot [string] -or -not $data['Name'].Trim() -or -not $data['Steps']) {
         throw 'A scenario requires a top-level object with SchemaVersion 1, Name, and at least one step.'

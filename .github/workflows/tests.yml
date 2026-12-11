@@ -41,3 +41,6 @@ jobs:
       - name: Release key checks
         shell: pwsh
         run: ./tests/Test-ReleaseKey.ps1
+      - name: VM defaults checks
+        shell: pwsh
+        run: ./tests/Test-VmDefaults.ps1
