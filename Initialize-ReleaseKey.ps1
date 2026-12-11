@@ -69,48 +69,7 @@ $keyFields = @('SecretName', 'KeyType', 'KeyPath', 'Environment', 'Branch', 'Pri
     'DeployKeyTitle', 'DeployKeyWrite', 'AllowedSignersPath', 'PublicKeyPath', 'BackupDirectory')
 $defaultsPath = Join-Path $PSScriptRoot 'release-keys.defaults.json'
 
-function Read-JsonFile([string]$Path, [string[]]$Fields) {
-    try { $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable }
-    catch { throw "$Path is not valid JSON. $($_.Exception.Message)" }
-    if ($data -isnot [Collections.IDictionary]) { throw "$Path must hold a JSON object." }
-    Assert-KnownField $data $Fields $Path
-    $version = $data['SchemaVersion']
-    if (-not ($version -is [long] -or $version -is [int]) -or $version -ne 1) { throw "$Path needs `"SchemaVersion`": 1." }
-    $data
-}
-
-# A misspelled field would otherwise be ignored silently and its default used instead.
-function Assert-KnownField([Collections.IDictionary]$Data, [string[]]$Fields, [string]$Where) {
-    foreach ($name in $Data.PSBase.Keys) {
-        if ($name -cnotin $Fields) { throw "$Where has an unknown field '$name'. Known fields: $($Fields -join ', ')." }
-    }
-}
-
-function Get-Setting([Collections.IDictionary]$Data, [string]$Name, [string]$Where) {
-    if (-not $Data.Contains($Name)) { return $null }
-    $value = $Data[$Name]
-    if ($Name -eq 'DeployKeyWrite') {
-        if ($value -isnot [bool]) { throw "${Where}: DeployKeyWrite must be true or false." }
-        return $value
-    }
-    if ($value -isnot [string] -or -not $value.Trim()) { throw "${Where}: $Name must be a non-empty string." }
-    $value
-}
-
-# Expands a leading ~ to the home folder, which PowerShell leaves alone in a string, and resolves a
-# relative path from BaseDirectory.
-function Resolve-SettingPath([string]$Path, [string]$BaseDirectory) {
-    if ($Path -eq '~' -or $Path -match '^~[\\/]') {
-        $rest = $Path.Substring(1).TrimStart('\', '/')
-        $Path = $rest ? (Join-Path $HOME $rest) : $HOME
-    }
-    [IO.Path]::GetFullPath($Path, $BaseDirectory)
-}
-
-function Test-InsideFolder([string]$Path, [string]$Folder) {
-    $relative = [IO.Path]::GetRelativePath($Folder, $Path)
-    -not ($relative -eq '..' -or $relative.StartsWith("..$([IO.Path]::DirectorySeparatorChar)") -or [IO.Path]::IsPathRooted($relative))
-}
+. (Join-Path $PSScriptRoot 'internal' 'Settings.ps1')
 
 # Checks one key's settings and fills in the defaults. Throws before anything is created or called.
 function Resolve-KeySetting {
@@ -420,7 +379,7 @@ function Read-KeyList([string]$ConfigFile, [string]$DefaultBackup) {
         if ($entry -isnot [Collections.IDictionary]) { throw "$where must be a JSON object." }
         Assert-KnownField $entry $keyFields $where
         $setting = @{}
-        foreach ($name in $entry.PSBase.Keys) { $setting[$name] = Get-Setting $entry $name $where }
+        foreach ($name in $entry.PSBase.Keys) { $setting[$name] = Get-Setting $entry $name $where ($name -eq 'DeployKeyWrite' ? 'Bool' : 'String') }
         $key = Resolve-KeySetting -Setting $setting -Repository $repository -BaseDirectory $root `
             -RepositoryRoot $root -DefaultBackup $backup -Where $where
         if ($seen.ContainsKey($key.SecretName)) { throw "$ConfigFile lists $($key.SecretName) twice." }
@@ -428,14 +387,6 @@ function Read-KeyList([string]$ConfigFile, [string]$DefaultBackup) {
         $resolved += $key
     }
     @{ Data = $data; Repository = $repository; Root = $root; Backup = $backup; Keys = $resolved }
-}
-
-# The form a one-off path is saved in: under the home folder as ~/..., inside the repository relative
-# to its root, anywhere else in full. Forward slashes keep the list the same on every machine.
-function ConvertTo-StoredPath([string]$Path, [string]$Root) {
-    if (Test-InsideFolder $Path $Root) { return [IO.Path]::GetRelativePath($Root, $Path).Replace('\', '/') }
-    if (Test-InsideFolder $Path $HOME) { return "~/$([IO.Path]::GetRelativePath($HOME, $Path).Replace('\', '/'))" }
-    $Path
 }
 
 # Every key is checked before the first one is set up, so a typo cannot leave the setup half done.
@@ -498,10 +449,6 @@ foreach ($key in $keys) { Initialize-Key @key }
 if ($saveEntry) {
     $data = $list ? $list.Data : [ordered]@{ SchemaVersion = 1; Repository = $Repository; Keys = @() }
     $data['Keys'] = @($data['Keys']) + ,$saveEntry
-    New-Item -ItemType Directory -Force (Split-Path $configFile) | Out-Null
-    # Written beside the list and then moved over it, so an interrupted write cannot leave half a list.
-    $temporary = "$configFile.$([guid]::NewGuid().ToString('N')).tmp"
-    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $data -Depth 5) + [Environment]::NewLine)
-    Move-Item -LiteralPath $temporary -Destination $configFile -Force
+    Save-JsonFile $configFile $data
     Write-Host "Saved $SecretName to $configFile"
 }
