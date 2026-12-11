@@ -155,6 +155,7 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
         try {
             $timer = [Diagnostics.Stopwatch]::StartNew()
             $observedBoot = $null
+            $lastError = $null
             $quiet = $null
             while ($timer.Elapsed.TotalMinutes -lt 8) {
                 if (-not $session -or $session.State -ne 'Opened') {
@@ -181,7 +182,12 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
                         } else { $quiet = $null }
                     }
                 } catch {
-                    if ($session.State -eq 'Opened') { throw }
+                    # Until the guest has come back from the restart it may still be shutting down, and its
+                    # WMI then answers "Access is denied" over a session that still reads as Opened.
+                    if ($observedBoot -and $session.State -eq 'Opened') { throw }
+                    $lastError = $_.Exception.Message
+                    Remove-PSSession -Session $session -ErrorAction SilentlyContinue
+                    $session = $null
                 }
                 Start-Sleep -Seconds 3
             }
@@ -189,7 +195,8 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
                 $handedOff = $true
                 continue
             }
-            throw "Guest account '$($user.UserName)' did not reach a stable desktop."
+            $detail = if ($observedBoot) { '' } elseif ($lastError) { " The guest did not come back from its restart (last error: $lastError)." } else { ' The guest did not come back from its restart.' }
+            throw "Guest account '$($user.UserName)' did not reach a stable desktop.$detail"
         } finally {
             if (-not $handedOff -and $session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
         }
