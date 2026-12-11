@@ -202,3 +202,5 @@ try {
 finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
+# The last refused run leaves a non-zero LASTEXITCODE, which a pwsh -Command host would report as failure.
+exit 0
