@@ -104,7 +104,7 @@ function Test-ReleaseKey($Key, [string]$WorkflowText) {
         $access = $Key.DeployKeyWrite ? 'write' : 'read-only'
         $how = $identity ? "the key at $($Key.KeyPath)" : "title '$($Key.DeployKeyTitle)'"
         if (-not $match) { $problems += "$($Key.SecretName): $($Key.DeployKeyRepository) has no deploy key with $how." }
-        elseif ([bool]$match.readOnly -eq $Key.DeployKeyWrite) { $problems += "$($Key.SecretName): deploy key '$($match.title)' on $($Key.DeployKeyRepository) is not $access." }
+        elseif ((Test-DeployKeyReadOnly $match) -eq $Key.DeployKeyWrite) { $problems += "$($Key.SecretName): deploy key '$($match.title)' on $($Key.DeployKeyRepository) is not $access." }
         else { Write-Host "Deploy key '$($match.title)' ($access) found on $($Key.DeployKeyRepository)" }
     }
 

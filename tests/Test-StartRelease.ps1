@@ -117,7 +117,7 @@ function New-Remote {
     Set-StubFile $log 'contents/.github/workflows/release.yml' $workflow
     Set-StubFile $log 'contents/Directory.Build.props' $props
     Set-StubFile $log 'secrets/_repository/DISTRIBUTION_DEPLOY_KEY' 'x'
-    Set-StubFile $log 'deploy-keys.json' '[{"key":"ssh-ed25519 AAAAother","readOnly":false,"title":"release"}]'
+    Set-StubFile $log 'deploy-keys.json' '[{"key":"ssh-ed25519 AAAAother","read_only":false,"title":"release"}]'
     Set-StubFile $log 'runs.json' '[{"databaseId":5,"url":"https://github.com/Octo-Org/Sample.App/actions/runs/5"}]'
     $log
 }

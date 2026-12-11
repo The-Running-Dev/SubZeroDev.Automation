@@ -83,6 +83,16 @@ function Get-PublicKeyIdentity([string]$Text) {
     $fields.Count -ge 2 ? $fields[1] : "$line"
 }
 
+# Whether a deploy key from `gh repo deploy-key list --json key,readOnly,title` is read-only. gh 2.106
+# prints the flag as read_only although it is asked for readOnly, so either name is taken.
+function Test-DeployKeyReadOnly($DeployKey) {
+    foreach ($name in 'readOnly', 'read_only') {
+        $property = $DeployKey.PSObject.Properties[$name]
+        if ($property) { return [bool]$property.Value }
+    }
+    throw "The deploy key list gives no read-only flag for deploy key '$($DeployKey.title)'."
+}
+
 # Paths in .github/release-keys.json are relative to the repository root, not to .github.
 function Get-RepositoryRoot([string]$ConfigFile) {
     $folder = Split-Path $ConfigFile
