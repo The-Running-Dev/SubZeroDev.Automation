@@ -29,6 +29,7 @@ The script loads `windows-vm.json` from your current directory. Use `-ScenarioPa
 |---|---|
 | [VM setup](docs/setup.md) | Host prerequisites, Windows guest accounts, checkpoints, and the first smoke run |
 | [Runner parameters](docs/parameters.md) | Every command-line parameter, defaults, validation mode, and invocation examples |
+| [VM host defaults](docs/vm-defaults.md) | The committed `vm.defaults.json`: the host's VM name, checkpoint, and results folder, and how parameters override them |
 | [App scenarios and hooks](docs/scenarios.md) | JSON fields, MSI and EXE actions, prompt expectations, and app-specific checks |
 | [GitHub Actions](docs/ci.md) | Run acceptance from a trusted app workflow and collect evidence on a dedicated Hyper-V runner |
 | [Results and troubleshooting](docs/results.md) | Evidence files, interpreting failures, and retrying a run |

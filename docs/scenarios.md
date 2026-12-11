@@ -6,6 +6,8 @@ Put `windows-vm.json` at the app repository root and invoke the shared runner fr
 
 ## Scenario Fields
 
+An unknown top-level field is an error. Field names are case-sensitive.
+
 | Field | Required | Meaning |
 |---|---|---|
 | `SchemaVersion` | Yes | `1` |

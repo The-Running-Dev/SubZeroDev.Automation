@@ -4,12 +4,13 @@ param(
     [string]$ScenarioPath = (Join-Path $PWD 'windows-vm.json'),
     [Parameter(Mandatory, ParameterSetName = 'Validate')][switch]$ValidateOnly,
     [Parameter(Mandatory, ParameterSetName = 'Preflight')][switch]$Preflight,
-    [Parameter(Mandatory, ParameterSetName = 'Run')][Parameter(Mandatory, ParameterSetName = 'Preflight')][string]$VMName,
-    [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Preflight')][string]$Checkpoint = 'clean',
+    # VMName, Checkpoint and ResultsDirectory default to vm.defaults.json beside this script.
+    [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Preflight')][string]$VMName,
+    [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Preflight')][string]$Checkpoint,
     [Parameter(Mandatory, ParameterSetName = 'Run')][Parameter(Mandatory, ParameterSetName = 'Preflight')][pscredential]$AdminCredential,
     [Parameter(ParameterSetName = 'Run')][Parameter(ParameterSetName = 'Preflight')][pscredential]$StandardCredential,
     [Parameter(Mandatory, ParameterSetName = 'Run')][switch]$DisposableVm,
-    [Parameter(ParameterSetName = 'Run')][string]$ResultsDirectory = (Join-Path $PWD 'vm-results')
+    [Parameter(ParameterSetName = 'Run')][string]$ResultsDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,15 @@ if ($ValidateOnly) {
     $scenario | Select-Object Name, @{n='StepIds';e={ @($_.Steps.Id) }}, @{n='Packages';e={ @($_.Packages.Keys) }}
     return
 }
+
+. (Join-Path $PSScriptRoot 'internal/VmSettings.ps1')
+$defaults = Read-VmDefault
+$VMName = Get-VmSetting $PSBoundParameters $defaults 'VMName' ''
+$Checkpoint = Get-VmSetting $PSBoundParameters $defaults 'Checkpoint' 'clean'
+$ResultsDirectory = Resolve-SettingPath (Get-VmSetting $PSBoundParameters $defaults 'ResultsDirectory' 'vm-results') $PWD.Path
+if (-not $VMName) { throw "No VM name. Pass -VMName, or set VMName in $vmDefaultsPath." }
+if (-not $Checkpoint) { throw 'Checkpoint must name a checkpoint.' }
+Write-Host "VM '$VMName', checkpoint '$Checkpoint'$($Preflight ? '' : ", results under $ResultsDirectory")"
 if (-not $IsWindows -or (-not $Preflight -and -not $DisposableVm)) { throw 'Run on the Windows Hyper-V host. Use -DisposableVm for a run.' }
 if (-not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'The host PowerShell process must be elevated.'
@@ -58,7 +68,7 @@ if ($Preflight) {
     return
 }
 $runId = [guid]::NewGuid().ToString('N')
-$directory = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) $runId
+$directory = Join-Path $ResultsDirectory $runId
 $guestRoot = "C:\ProgramData\SubZeroDev.Automation\$runId"
 $mutex = [Threading.Mutex]::new($false, "Global\SubZeroDev.Automation.$($vm.Id)")
 $locked = $false
@@ -100,7 +110,7 @@ try {
     }
     # Keep hashes of the host implementation with the per-run payload hashes.
     $hostHashes = [ordered]@{}
-    foreach ($name in 'Invoke-VmScenario.ps1','internal/Scenario.ps1','internal/HyperV.ps1','internal/Fixture.ps1') {
+    foreach ($name in 'Invoke-VmScenario.ps1','internal/Scenario.ps1','internal/HyperV.ps1','internal/Fixture.ps1','internal/Settings.ps1','internal/VmSettings.ps1') {
         $hostHashes[$name] = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $name)).Hash
     }
     $hostHashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'host-scripts.json')
