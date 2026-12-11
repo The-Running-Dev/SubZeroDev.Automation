@@ -64,6 +64,15 @@ try {
     Assert ($entries[0].Group -eq 'Administrators' -and $entries[1].Group -eq 'Users') 'The fixture account groups were not set correctly.'
     Assert ($entries[0].Password.Value -eq 'Fixture&<password>') 'Answer file XML did not preserve the escaped password.'
 
+    $pixels = [byte[]]::new(4 * 2 * 3)
+    Assert ((Get-ThumbnailPixelOffset $pixels 4 3) -eq 0) 'A bare thumbnail pixel buffer was not accepted.'
+    $prefixed = [byte[]](@(0, 0, 0, 28) + $pixels)
+    Assert ((Get-ThumbnailPixelOffset $prefixed 4 3) -eq 4) 'The thumbnail length prefix was not skipped.'
+    foreach ($bad in @([byte[]](@(0, 0, 0, 27) + $pixels), [byte[]]$pixels[0..22], [byte[]](@(0, 0, 0, 30, 0, 0) + $pixels))) {
+        $fault = try { Get-ThumbnailPixelOffset $bad 4 3; $null } catch { $_.Exception.Message }
+        Assert ("$fault" -like 'Hyper-V returned an invalid screenshot*') "A $($bad.Length)-byte thumbnail was accepted."
+    }
+
     . (Join-Path $root 'guest/StateAssertions.ps1')
     $marker = Join-Path $scratch 'state-marker.txt'
     Set-Content -LiteralPath $marker -Value 'test'
