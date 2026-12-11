@@ -2,20 +2,37 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z][A-Za-z0-9-]{0,14}$')][string]$VMName,
-    [Parameter(Mandatory)][string]$IsoPath,
-    [Parameter(Mandatory)][string]$FixtureDirectory,
+    # Every setting below except the credentials defaults to vm.defaults.json beside this script.
+    [string]$IsoPath,
+    [string]$FixtureDirectory,
     [Parameter(Mandatory)][pscredential]$AdminCredential,
     [Parameter(Mandatory)][pscredential]$StandardCredential,
-    [string]$Edition = 'Windows 11 Pro',
-    [string]$Checkpoint = 'clean',
+    [string]$Edition,
+    [string]$Checkpoint,
     [string]$SwitchName,
-    [ValidateRange(4,64)][int]$MemoryGiB = 8,
-    [ValidateRange(64,512)][int]$DiskGiB = 96,
-    [ValidateRange(2,32)][int]$Processors = 4
+    [ValidateRange(4,64)][int]$MemoryGiB,
+    [ValidateRange(64,512)][int]$DiskGiB,
+    [ValidateRange(2,32)][int]$Processors
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'internal/VmSettings.ps1')
+$defaults = Read-VmDefault
+$IsoPath = Get-VmSetting $PSBoundParameters $defaults 'IsoPath' ''
+$FixtureDirectory = Get-VmSetting $PSBoundParameters $defaults 'FixtureDirectory' ''
+if (-not $IsoPath) { throw "No ISO. Pass -IsoPath, or set IsoPath in $vmDefaultsPath." }
+if (-not $FixtureDirectory) { throw "No fixture folder. Pass -FixtureDirectory, or set FixtureDirectory in $vmDefaultsPath." }
+$IsoPath = Resolve-SettingPath $IsoPath $PWD.Path
+$FixtureDirectory = Resolve-SettingPath $FixtureDirectory $PWD.Path
+$Edition = Get-VmSetting $PSBoundParameters $defaults 'Edition' 'Windows 11 Pro'
+$Checkpoint = Get-VmSetting $PSBoundParameters $defaults 'Checkpoint' 'clean'
+$SwitchName = Get-VmSetting $PSBoundParameters $defaults 'SwitchName' ''
+$MemoryGiB = Get-VmSetting $PSBoundParameters $defaults 'MemoryGiB' 8
+$DiskGiB = Get-VmSetting $PSBoundParameters $defaults 'DiskGiB' 96
+$Processors = Get-VmSetting $PSBoundParameters $defaults 'Processors' 4
+Write-Host ("Fixture '$VMName' in $FixtureDirectory from $IsoPath, edition '$Edition', checkpoint '$Checkpoint', " +
+    "$MemoryGiB GiB memory, $DiskGiB GiB disk, $Processors processors, $($SwitchName ? "switch '$SwitchName'" : 'no network switch')")
 if (-not $IsWindows -or -not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Provision the fixture from an elevated Windows Hyper-V host.'
 }
@@ -127,6 +144,7 @@ try {
     [ordered]@{
         SchemaVersion = 1; VM = $VMName; VMId = "$($vm.Id)"; Checkpoint = $Checkpoint
         Edition = $Edition; IsoSha256 = $isoHash; ImageIndex = $index; Guest = $fixture
+        Hardware = [ordered]@{ MemoryGiB = $MemoryGiB; DiskGiB = $DiskGiB; Processors = $Processors; SwitchName = $SwitchName }
         Created = [datetime]::UtcNow.ToString('o')
     } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath
     Write-Host "Fixture manifest $manifestPath"

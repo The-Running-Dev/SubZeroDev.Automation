@@ -220,6 +220,50 @@ try {
     Assert-Refused $result "unknown field 'Checkpoints'" $app 'Qualification with a broken defaults file'
     $checks++
 
+    # New-VmFixture takes its build settings from vm.defaults.json; paths are relative to the current folder.
+    # -WhatIf keeps an elevated run from building anything once its checks pass.
+    $newOptions = @{ VMName = 'NewFixture01'; AdminCredential = 'TestAdmin'; StandardCredential = 'TestUser'; WhatIf = $true }
+    $buildDefaults = @{
+        SchemaVersion = 1; IsoPath = 'images/win11.iso'; FixtureDirectory = 'fixtures'; Edition = 'Windows 11 Enterprise'
+        Checkpoint = 'base'; MemoryGiB = 16; DiskGiB = 128; Processors = 8
+    }
+    $app = New-App
+    $null = New-Item -ItemType Directory -Path (Join-Path $app 'images'), (Join-Path $app 'fixtures')
+    Set-Content -LiteralPath (Join-Path $app 'images' 'win11.iso') -Value 'not an image'
+    $result = Invoke-Stubbed 'New-VmFixture.ps1' $app $newOptions $buildDefaults
+    $expected = "Fixture 'NewFixture01' in $(Join-Path $app 'fixtures') from $(Join-Path $app 'images' 'win11.iso'), " +
+        "edition 'Windows 11 Enterprise', checkpoint 'base', 16 GiB memory, 128 GiB disk, 8 processors, no network switch"
+    Assert ($result.Output -match [regex]::Escape($expected)) "The fixture did not use the defaults: $($result.Output)"
+    Assert ($result.Output -match 'from an elevated Windows Hyper-V host|What if:') "The fixture check stopped for another reason: $($result.Output)"
+    Assert (-not ($result.Calls -match '^(New-VM|Mount-DiskImage|Checkpoint-VM)')) "The fixture check changed Hyper-V: $($result.Calls -join '; ')"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $app 'fixtures' 'NewFixture01'))) 'The fixture check created the fixture folder.'
+    $checks++
+
+    # Parameters win over vm.defaults.json, and the built-in sizes apply when neither sets them.
+    $options = $newOptions + @{ MemoryGiB = 32; Edition = 'Windows 11 Pro'; SwitchName = 'Lab' }
+    $result = Invoke-Stubbed 'New-VmFixture.ps1' $app $options $buildDefaults
+    Assert ($result.Output -match "edition 'Windows 11 Pro', checkpoint 'base', 32 GiB memory, 128 GiB disk, 8 processors, switch 'Lab'") "The fixture parameters did not win: $($result.Output)"
+    $result = Invoke-Stubbed 'New-VmFixture.ps1' $app $newOptions @{ SchemaVersion = 1; IsoPath = 'images/win11.iso'; FixtureDirectory = 'fixtures' }
+    Assert ($result.Output -match "edition 'Windows 11 Pro', checkpoint 'clean', 8 GiB memory, 96 GiB disk, 4 processors") "The built-in fixture settings were not used: $($result.Output)"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $app 'fixtures' 'NewFixture01'))) 'The fixture check created the fixture folder.'
+    $checks++
+
+    # Missing paths and out-of-range sizes are refused before any Hyper-V call.
+    $app = New-App
+    $cases = @(
+        @{ Defaults = $null; Pattern = 'No ISO\. Pass -IsoPath, or set IsoPath in .*vm\.defaults\.json' }
+        @{ Defaults = @{ SchemaVersion = 1; IsoPath = 'win11.iso' }; Pattern = 'No fixture folder\. Pass -FixtureDirectory' }
+        @{ Defaults = @{ SchemaVersion = 1; IsoPath = 'win11.iso'; FixtureDirectory = '.'; MemoryGiB = 2 }; Pattern = 'MemoryGiB must be a whole number from 4 to 64' }
+        @{ Defaults = @{ SchemaVersion = 1; IsoPath = 'win11.iso'; FixtureDirectory = '.'; DiskGiB = '96' }; Pattern = 'DiskGiB must be a whole number from 64 to 512' }
+        @{ Defaults = @{ SchemaVersion = 1; IsoPath = 'win11.iso'; FixtureDirectory = '.'; Processors = 4.5 }; Pattern = 'Processors must be a whole number' }
+        @{ Defaults = @{ SchemaVersion = 1; IsoPath = 'win11.iso'; FixtureDirectory = '.'; AdminPassword = 'x' }; Pattern = "unknown field 'AdminPassword'" }
+    )
+    foreach ($case in $cases) {
+        $result = Invoke-Stubbed 'New-VmFixture.ps1' $app $newOptions $case.Defaults
+        Assert-Refused $result $case.Pattern $app "Fixture defaults $($case.Pattern)"
+    }
+    $checks++
+
     Write-Host "VM defaults checks passed ($checks cases)."
 }
 finally {
