@@ -218,8 +218,9 @@ function Initialize-Key {
         $deployKeys = "$($listed -join "`n")".Trim() ? @(($listed -join "`n") | ConvertFrom-Json) : @()
         $match = $deployKeys | Where-Object { (Get-PublicKeyIdentity $_.key) -eq $fields[1] } | Select-Object -First 1
         if ($match) {
-            if ([bool]$match.readOnly -eq $DeployKeyWrite) {
-                $actual = $match.readOnly ? 'read-only' : 'write'
+            $readOnly = Test-DeployKeyReadOnly $match
+            if ($readOnly -eq $DeployKeyWrite) {
+                $actual = $readOnly ? 'read-only' : 'write'
                 throw "$DeployKeyRepository already has this key as deploy key '$($match.title)' with $actual access, not $access. Delete that deploy key and re-run to change its access."
             }
             Write-Host "$DeployKeyRepository already has this key as deploy key '$($match.title)' ($access)."

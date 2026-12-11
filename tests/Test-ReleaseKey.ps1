@@ -65,7 +65,7 @@ if ($args[0] -eq 'repo' -and $args[1] -eq 'deploy-key' -and $args[2] -eq 'add') 
     $keys = (Test-Path -LiteralPath $deployKeys) ? @(Get-Content -LiteralPath $deployKeys -Raw | ConvertFrom-Json) : @()
     $fields = (Get-Content -LiteralPath $args[3] -Raw).Trim() -split '\s+'
     $title = $args[[array]::IndexOf($args, '--title') + 1]
-    $keys += [pscustomobject]@{ key = "$($fields[0]) $($fields[1])"; readOnly = $args -notcontains '--allow-write'; title = $title }
+    $keys += [pscustomobject]@{ key = "$($fields[0]) $($fields[1])"; read_only = $args -notcontains '--allow-write'; title = $title }
     ConvertTo-Json -InputObject @($keys) -Compress | Set-Content -LiteralPath $deployKeys
     exit 0
 }
@@ -290,7 +290,7 @@ try {
     Assert (-not ((Get-GhCall $log) -match '^api ')) 'A repository secret touched an environment.'
     $deployed = @(Get-Content (Join-Path $log 'deploy-keys.json') -Raw | ConvertFrom-Json)
     Assert ($deployed.Count -eq 1 -and $deployed[0].key -eq (Get-PublicKey $key)) 'The deploy key is not the public half.'
-    Assert ($deployed[0].readOnly -eq $false -and $deployed[0].title -eq 'release') 'The deploy key is not a write key titled release.'
+    Assert ($deployed[0].read_only -eq $false -and $deployed[0].title -eq 'release') 'The deploy key is not a write key titled release.'
     Assert (@((Get-GhCall $log) -like 'repo deploy-key add * --repo Octo-Org/Sample.Repo.Distribution --title release --allow-write').Count -eq 1) 'gh repo deploy-key add was not called with --allow-write.'
     Remove-Item (Join-Path $log 'gh.txt')
     $result = Invoke-Initialize $log $arguments
