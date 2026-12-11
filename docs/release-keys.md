@@ -89,7 +89,7 @@ The backup folder of a key is the first of:
 
 1. The key's `BackupDirectory`.
 2. The list's `BackupDirectory`.
-3. `BackupDirectory` in [release-keys.defaults.json](../release-keys.defaults.json) beside the script: `E:\`, the offline backup drive.
+3. `BackupDirectory` in [release-keys.defaults.json](../release-keys.defaults.json) beside the script: `D:\Backup`.
 
 `SKIP` means the key is already backed up. The script stops when the folder does not exist, so plug in the drive first.
 
