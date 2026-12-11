@@ -17,9 +17,9 @@ A value from the file works exactly as if it were passed as the parameter. A rel
 | Field | Used by | Built-in default |
 |---|---|---|
 | `SchemaVersion` | All | Required. `1` |
-| `VMName` | `Invoke-VmScenario.ps1` run and preflight | None. Without it, `-VMName` is required |
-| `Checkpoint` | `Invoke-VmScenario.ps1` run and preflight | `clean` |
-| `ResultsDirectory` | `Invoke-VmScenario.ps1` run | `vm-results` |
+| `VMName` | `Invoke-VmScenario.ps1` run and preflight, `Test-VmFixture.ps1` | None. Without it, `-VMName` is required |
+| `Checkpoint` | `Invoke-VmScenario.ps1` run and preflight, `Test-VmFixture.ps1` | `clean` |
+| `ResultsDirectory` | `Invoke-VmScenario.ps1` run, `Test-VmFixture.ps1` | `vm-results` |
 
 The committed file sets only `Checkpoint`:
 
@@ -36,5 +36,5 @@ The committed file sets only `Checkpoint`:
 - A value of the wrong type is an error that names the file and the field.
 - The file is checked before any Hyper-V call, so a bad file changes nothing.
 - Credentials never go in the file. `-AdminCredential` and `-StandardCredential` stay parameters.
-- The file never weakens a refusal. A run still needs `-DisposableVm` and an elevated host shell, and the target VM and checkpoint must each match exactly one.
+- The file never weakens a refusal. A run or a qualification still needs `-DisposableVm` and an elevated host shell, and the target VM and checkpoint must each match exactly one.
 - Validation mode (`-ValidateOnly`) does not read the file.

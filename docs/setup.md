@@ -103,4 +103,4 @@ Start-VM -Name AppFixture01
     -StandardCredential $standard -DisposableVm
 ```
 
-Add `-AppScenario` with one or more app scenario paths to execute actual package checks on the same fixture after qualification. Run Cleaner's machine install and standard-user install as separate scenarios. Each invocation restores the checkpoint, including when a previous run is still in the guest. Use a separate fixture for qualification whenever another test or operator is using a VM.
+`-VMName`, `-Checkpoint` and `-ResultsDirectory` default to [vm.defaults.json](vm-defaults.md), the same as for the runner, and the qualification hands the values it used to every run. Add `-AppScenario` with one or more app scenario paths to execute actual package checks on the same fixture after qualification. Run Cleaner's machine install and standard-user install as separate scenarios. Each invocation restores the checkpoint, including when a previous run is still in the guest. Use a separate fixture for qualification whenever another test or operator is using a VM.
