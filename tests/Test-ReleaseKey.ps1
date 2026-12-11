@@ -15,7 +15,7 @@ $null = New-Item -ItemType Directory -Path $scratch
 $automation = New-Item -ItemType Directory -Path (Join-Path $scratch 'automation')
 Copy-Item -LiteralPath (Join-Path $root 'Initialize-ReleaseKey.ps1') -Destination $automation
 $null = New-Item -ItemType Directory -Path (Join-Path $automation 'internal')
-Copy-Item -LiteralPath (Join-Path $root 'internal' 'Settings.ps1') -Destination (Join-Path $automation 'internal')
+foreach ($helper in 'Settings.ps1', 'ReleaseKeys.ps1') { Copy-Item -LiteralPath (Join-Path $root 'internal' $helper) -Destination (Join-Path $automation 'internal') }
 $script = Join-Path $automation 'Initialize-ReleaseKey.ps1'
 $defaults = Join-Path $automation 'release-keys.defaults.json'
 $stubs = New-Item -ItemType Directory -Path (Join-Path $scratch 'stubs')
