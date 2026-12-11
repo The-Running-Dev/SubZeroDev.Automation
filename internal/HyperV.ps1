@@ -13,8 +13,11 @@ function Wait-GuestSetup($session, [guid]$id, [pscredential]$credential, [int]$t
     # PowerShell Direct accepts the new administrator before Windows setup finishes. Until then setup
     # signs in its temporary defaultuser0 account automatically, so wait for setup to finish and stay
     # finished. A fixture whose sign-in is still automatic afterwards is refused by Get-GuestFixture.
+    # CloudExperienceHostBroker is not checked: on build 26300 it kept running for 29 minutes after
+    # setup had cleared its flags and its automatic sign-in.
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $quiet = $null
+    $busy = 'no guest session yet'
     while ($true) {
         if (-not $session -or $session.State -ne 'Opened') {
             if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
@@ -25,19 +28,21 @@ function Wait-GuestSetup($session, [guid]$id, [pscredential]$credential, [int]$t
                 $setup = Get-ItemProperty 'HKLM:\SYSTEM\Setup'
                 $logon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
                 $setupUser = $logon.PSObject.Properties['DefaultUserName'] -and $logon.DefaultUserName -eq 'defaultuser0'
-                $setup.SystemSetupInProgress -ne 0 -or $setup.OOBEInProgress -ne 0 -or
-                    [bool](Get-Process msoobe,CloudExperienceHostBroker -ErrorAction SilentlyContinue) -or
-                    ($setupUser -and $logon.AutoAdminLogon -eq '1')
+                if ($setup.SystemSetupInProgress -ne 0) { 'SystemSetupInProgress is set' }
+                elseif ($setup.OOBEInProgress -ne 0) { 'OOBEInProgress is set' }
+                elseif (Get-Process msoobe -ErrorAction SilentlyContinue) { 'msoobe is running' }
+                elseif ($setupUser -and $logon.AutoAdminLogon -eq '1') { 'setup still signs in defaultuser0 automatically' }
             }
         } catch {
             if ($session.State -eq 'Opened') { throw }
-            $busy = $true
+            $busy = 'the guest session ended'
         }
         if ($busy) { $quiet = $null }
         elseif (-not $quiet) { $quiet = [Diagnostics.Stopwatch]::StartNew() }
         elseif ($quiet.Elapsed.TotalSeconds -ge 60) { return $session }
         if ($timer.Elapsed.TotalSeconds -ge $timeoutSeconds) {
-            throw "Windows setup did not finish on the fixture within $([int]($timeoutSeconds / 60)) minutes."
+            $last = if ($busy) { $busy } else { 'setup had not been finished for a full minute' }
+            throw "Windows setup did not finish on the fixture within $([int]($timeoutSeconds / 60)) minutes (last check: $last)."
         }
         Start-Sleep -Seconds 5
     }
