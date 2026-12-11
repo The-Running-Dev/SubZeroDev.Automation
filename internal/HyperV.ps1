@@ -9,6 +9,40 @@ function Open-GuestSession([guid]$id, [pscredential]$credential, [int]$timeoutSe
     } while ($true)
 }
 
+function Wait-GuestSetup($session, [guid]$id, [pscredential]$credential, [int]$timeoutSeconds = 1800) {
+    # PowerShell Direct accepts the new administrator before Windows setup finishes. Until then setup
+    # signs in its temporary defaultuser0 account automatically, so wait for setup to finish and stay
+    # finished. A fixture whose sign-in is still automatic afterwards is refused by Get-GuestFixture.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $quiet = $null
+    while ($true) {
+        if (-not $session -or $session.State -ne 'Opened') {
+            if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
+            $session = Open-GuestSession $id $credential ([math]::Max(60, $timeoutSeconds - [int]$timer.Elapsed.TotalSeconds))
+        }
+        try {
+            $busy = Invoke-Command -Session $session -ScriptBlock {
+                $setup = Get-ItemProperty 'HKLM:\SYSTEM\Setup'
+                $logon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+                $setupUser = $logon.PSObject.Properties['DefaultUserName'] -and $logon.DefaultUserName -eq 'defaultuser0'
+                $setup.SystemSetupInProgress -ne 0 -or $setup.OOBEInProgress -ne 0 -or
+                    [bool](Get-Process msoobe,CloudExperienceHostBroker -ErrorAction SilentlyContinue) -or
+                    ($setupUser -and $logon.AutoAdminLogon -eq '1')
+            }
+        } catch {
+            if ($session.State -eq 'Opened') { throw }
+            $busy = $true
+        }
+        if ($busy) { $quiet = $null }
+        elseif (-not $quiet) { $quiet = [Diagnostics.Stopwatch]::StartNew() }
+        elseif ($quiet.Elapsed.TotalSeconds -ge 60) { return $session }
+        if ($timer.Elapsed.TotalSeconds -ge $timeoutSeconds) {
+            throw "Windows setup did not finish on the fixture within $([int]($timeoutSeconds / 60)) minutes."
+        }
+        Start-Sleep -Seconds 5
+    }
+}
+
 function Initialize-GuestRun($session, [string]$root, [hashtable]$accounts) {
     Invoke-Command -Session $session -ArgumentList $root,$accounts -ScriptBlock {
         param($root,$accounts)

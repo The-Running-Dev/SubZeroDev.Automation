@@ -120,6 +120,7 @@ try {
     Start-VM -VM $vm | Out-Null
     Write-Host "Waiting for Windows setup on $VMName."
     $session = Open-GuestSession $vm.Id $AdminCredential 1800
+    $session = Wait-GuestSetup $session $vm.Id $AdminCredential 1800
     $initial = Get-GuestFixture $session $AdminCredential.UserName $StandardCredential.UserName $false
     Confirm-GuestLogon $session $StandardCredential
     $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $AdminCredential $initial.Accounts.Administrator.Sid
