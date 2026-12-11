@@ -81,14 +81,16 @@ Run `New-VmFixture.ps1` in an elevated PowerShell 7.6+ shell on the Hyper-V host
 | Parameter | Default or requirement |
 |---|---|
 | `-VMName` | Required. New VM and computer name starting with a letter, up to 15 letters, digits or hyphens |
-| `-IsoPath` | Required. Existing Windows 11 x64 installation ISO |
-| `-FixtureDirectory` | Required. Existing parent directory on the host. A new named subdirectory holds the fixture |
+| `-IsoPath` | `IsoPath` in [vm.defaults.json](vm-defaults.md), else required. Existing Windows 11 x64 installation ISO |
+| `-FixtureDirectory` | `FixtureDirectory` in [vm.defaults.json](vm-defaults.md), else required. Existing parent directory on the host. A new named subdirectory holds the fixture |
 | `-AdminCredential` | Required. New guest-local administrator and password |
 | `-StandardCredential` | Required. Distinct guest-local standard user and password |
 | `-Edition` | `Windows 11 Pro`. Image name from the ISO |
 | `-Checkpoint` | `clean`. Name of the initial offline checkpoint |
 | `-SwitchName` | Optional existing Hyper-V virtual switch. Omit for a disconnected fixture |
 | `-MemoryGiB`, `-DiskGiB`, `-Processors` | `8`, `96`, and `4` |
+
+Every parameter except `-VMName` and the credentials can come from [vm.defaults.json](vm-defaults.md) instead, and a parameter you pass wins over the file. The table gives the built-in defaults.
 | `-WhatIf` | Check inputs and show the planned creation without staging the ISO or creating a VM |
 
 The builder creates and partitions a fresh VHDX, applies the Windows image, enables Secure Boot and vTPM, and lets Windows process a local-account answer file. It completes both desktop sign-ins, clears the answer file from the guest, and shuts down before taking the checkpoint. `fixture.json` records the ISO hash, image index, and installed Windows build. ISO and first-boot behavior vary by Windows build. If provisioning stops, inspect the fixture and its answer-file copies before reuse or export. The answer file contains disposable guest test passwords until cleanup. [Windows Unattend local accounts](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount)
