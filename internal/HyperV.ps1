@@ -203,6 +203,33 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
     }
 }
 
+function Copy-GuestEvidence($session, [string]$root, [string]$account, [string]$destination) {
+    # A step that timed out can leave its installer running with msi.log still open for writing.
+    # Copy-Item refuses such a file and would lose the whole folder, so stage a copy that reads with
+    # shared access first, and report each file that still cannot be read instead of stopping.
+    $skipped = @(Invoke-Command -Session $session -ArgumentList $root,$account -ScriptBlock {
+        param($root,$account)
+        $ErrorActionPreference = 'Stop'
+        $source = "$root\output\$account"
+        $stage = "$root\collect\$account"
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        $null = New-Item -ItemType Directory -Path $stage -Force
+        foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force) {
+            $target = Join-Path $stage $file.FullName.Substring($source.Length).TrimStart('\')
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
+            try {
+                $reader = [IO.File]::Open($file.FullName,'Open','Read','ReadWrite, Delete')
+                try {
+                    $writer = [IO.File]::Create($target)
+                    try { $reader.CopyTo($writer) } finally { $writer.Dispose() }
+                } finally { $reader.Dispose() }
+            } catch { "$($file.FullName): $($_.Exception.Message)" }
+        }
+    })
+    Copy-Item -FromSession $session -LiteralPath "$root\collect\$account" -Destination $destination -Recurse
+    $skipped
+}
+
 function Start-GuestTask($session, [string]$name, [string]$account, [string]$level, [string]$command, [int]$limit) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     Invoke-Command -Session $session -ArgumentList $name,$account,$level,$encoded,$limit -ScriptBlock {
