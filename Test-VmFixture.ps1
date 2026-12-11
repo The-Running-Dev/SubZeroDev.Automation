@@ -1,18 +1,26 @@
 #requires -Version 7.6
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$VMName,
+    # VMName, Checkpoint and ResultsDirectory default to vm.defaults.json beside this script.
+    [string]$VMName,
     [Parameter(Mandatory)][pscredential]$AdminCredential,
     [Parameter(Mandatory)][pscredential]$StandardCredential,
     [Parameter(Mandatory)][switch]$DisposableVm,
-    [string]$Checkpoint = 'clean',
-    [string]$ResultsDirectory = (Join-Path $PWD 'vm-results'),
+    [string]$Checkpoint,
+    [string]$ResultsDirectory,
     [string[]]$AppScenario = @()
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $DisposableVm) { throw 'Fixture qualification requires -DisposableVm.' }
+. (Join-Path $PSScriptRoot 'internal/VmSettings.ps1')
+$defaults = Read-VmDefault
+$VMName = Get-VmSetting $PSBoundParameters $defaults 'VMName' ''
+$Checkpoint = Get-VmSetting $PSBoundParameters $defaults 'Checkpoint' 'clean'
+$ResultsDirectory = Resolve-SettingPath (Get-VmSetting $PSBoundParameters $defaults 'ResultsDirectory' 'vm-results') $PWD.Path
+if (-not $VMName) { throw "No VM name. Pass -VMName, or set VMName in $vmDefaultsPath." }
+Write-Host "Qualifying VM '$VMName' from checkpoint '$Checkpoint', evidence under $ResultsDirectory"
 $runner = Join-Path $PSScriptRoot 'Invoke-VmScenario.ps1'
 $smoke = Join-Path $PSScriptRoot 'examples/windows-vm.json'
 $negative = Join-Path $PSScriptRoot 'examples/expected-failure.json'
@@ -22,7 +30,7 @@ $settings = @{
 $paths = $AppScenario | ForEach-Object { (Get-Item -LiteralPath $_).FullName }
 foreach ($scenario in $paths) { & $runner -ScenarioPath $scenario -ValidateOnly | Out-Null }
 & $runner @settings -ScenarioPath $smoke -Preflight | Out-Null
-$root = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory)) "qualification-$([guid]::NewGuid().ToString('N'))"
+$root = Join-Path $ResultsDirectory "qualification-$([guid]::NewGuid().ToString('N'))"
 
 function Read-Verdict([string]$folder) {
     $files = @(Get-ChildItem -LiteralPath $folder -Filter run.json -File -Recurse)

@@ -197,6 +197,29 @@ try {
     Assert-Refused $result 'Use -DisposableVm for a run' $app 'A run without -DisposableVm'
     $checks++
 
+    # Test-VmFixture reads the same settings and hands them to the runner.
+    $fixtureOptions = @{ AdminCredential = 'TestAdmin'; StandardCredential = 'TestUser'; DisposableVm = $true }
+    $app = New-App
+    $result = Invoke-Stubbed 'Test-VmFixture.ps1' $app $fixtureOptions $null
+    Assert-Refused $result 'No VM name\. Pass -VMName, or set VMName in .*vm\.defaults\.json' $app 'Qualification without a VM name'
+    $result = Invoke-Stubbed 'Test-VmFixture.ps1' $app $fixtureOptions @{ SchemaVersion = 1; VMName = 'DefaultVm'; Checkpoint = 'base'; ResultsDirectory = 'evidence' }
+    Assert ($result.Output -match [regex]::Escape("Qualifying VM 'DefaultVm' from checkpoint 'base', evidence under $(Join-Path $app 'evidence')")) "Qualification did not use the defaults: $($result.Output)"
+    Assert ($result.Output -match "VM 'DefaultVm', checkpoint 'base'") "Qualification did not pass the defaults to the runner: $($result.Output)"
+    Assert-Stopped $result $app 'Qualification from the defaults'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $app 'evidence'))) 'Qualification created its evidence folder before the preflight passed.'
+    $result = Invoke-Stubbed 'Test-VmFixture.ps1' $app ($fixtureOptions + @{ VMName = 'ParamVm'; Checkpoint = 'other' }) @{ SchemaVersion = 1; VMName = 'DefaultVm'; Checkpoint = 'base' }
+    Assert ($result.Output -match "Qualifying VM 'ParamVm' from checkpoint 'other'") "Qualification parameters did not win: $($result.Output)"
+    Assert-Stopped $result $app 'Qualification with parameters'
+    $checks++
+
+    # Qualification still requires -DisposableVm, and a broken defaults file stops it before any VM call.
+    $app = New-App
+    $result = Invoke-Stubbed 'Test-VmFixture.ps1' $app (@{ AdminCredential = 'TestAdmin'; StandardCredential = 'TestUser'; DisposableVm = $false; VMName = 'ParamVm' }) $committedDefaults
+    Assert-Refused $result 'requires -DisposableVm' $app 'Qualification without -DisposableVm'
+    $result = Invoke-Stubbed 'Test-VmFixture.ps1' $app ($fixtureOptions + @{ VMName = 'ParamVm' }) @{ SchemaVersion = 1; Checkpoints = 'base' }
+    Assert-Refused $result "unknown field 'Checkpoints'" $app 'Qualification with a broken defaults file'
+    $checks++
+
     Write-Host "VM defaults checks passed ($checks cases)."
 }
 finally {
