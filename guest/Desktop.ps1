@@ -48,7 +48,7 @@ function Invoke-AppControl($Control) {
     }
 }
 
-function Save-DesktopScreenshot([string]$Path) {
+function Copy-DesktopImage([string]$Path) {
     Add-Type -AssemblyName System.Drawing,System.Windows.Forms
     $screen = [Windows.Forms.SystemInformation]::VirtualScreen
     $image = [Drawing.Bitmap]::new($screen.Width,$screen.Height)
@@ -58,4 +58,20 @@ function Save-DesktopScreenshot([string]$Path) {
         finally { $graphics.Dispose() }
         $image.Save($Path,[Drawing.Imaging.ImageFormat]::Png)
     } finally { $image.Dispose() }
+}
+
+function Save-DesktopScreenshot([string]$Path, [int]$TimeoutSeconds = 30) {
+    # While a UAC prompt or the lock screen holds the input desktop, and for a moment after it closes,
+    # the screen cannot be copied and Windows reports an invalid handle. Wait for the desktop to return.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try { Copy-DesktopImage $Path; return }
+        catch {
+            $cause = $_.Exception
+            while ($cause -and -not ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 6)) { $cause = $cause.InnerException }
+            if (-not $cause) { throw }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw "The desktop could not be captured for $TimeoutSeconds seconds. Another desktop, such as a UAC prompt or the lock screen, may still be active."
 }
