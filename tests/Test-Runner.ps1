@@ -85,6 +85,34 @@ try {
         Assert ($LASTEXITCODE -eq 0) 'Invoke-AppControl or Save-DesktopScreenshot handled a failure incorrectly.'
     }
 
+    # The prompt check refuses any consent.exe outside System32, but a prompt that is still starting has no path yet.
+    & {
+        function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) & $ScriptBlock @ArgumentList }
+        function Get-ScheduledTask { [pscustomobject]@{ State = 'Running' } }
+        function Get-ScheduledTaskInfo { [pscustomobject]@{ LastTaskResult = 267009 } }
+        function Start-Sleep {}
+        function Get-CimInstance {
+            param($ClassName, $Filter)
+            if ($Filter -like 'ProcessId=*') { $script:lookups++; if ($script:lookups -ge $script:readableAfter) { $script:later | Where-Object { $_ } } else { $script:first } } else { $script:first }
+        }
+        $created = [datetime]::new(2026, 12, 12, 6, 31, 3, [DateTimeKind]::Utc)
+        $consent = "$env:SystemRoot\System32\consent.exe"
+        function New-Consent([string]$Path) { [pscustomobject]@{ ProcessId = 4856; ExecutablePath = $Path; CreationDate = $created } }
+        $cases = @(
+            @{ Name = 'starting'; First = New-Consent $null; Later = New-Consent $consent; After = 2; Prompts = 1; Fault = $null }
+            @{ Name = 'closed'; First = New-Consent $null; Later = $null; After = 1; Prompts = 0; Fault = $null }
+            @{ Name = 'unreadable'; First = New-Consent $null; Later = New-Consent $null; After = 1; Prompts = 0; Fault = '*could not be verified*' }
+            @{ Name = 'elsewhere'; First = New-Consent 'C:\Temp\consent.exe'; Later = $null; After = 1; Prompts = 0; Fault = '*could not be verified*' }
+        )
+        foreach ($case in $cases) {
+            $script:first = $case.First; $script:later = $case.Later; $script:readableAfter = $case.After; $script:lookups = 0
+            $state = $null
+            $fault = try { $state = Get-GuestStepState 's' 'task' 1 'C:\out'; $null } catch { $_.Exception.Message }
+            if ($case.Fault) { Assert ("$fault" -like $case.Fault) "The $($case.Name) prompt process was not refused: $fault" }
+            else { Assert (-not $fault -and $state.Prompts.Count -eq $case.Prompts) "The $($case.Name) prompt process was misread: $fault" }
+        }
+    }
+
     $entryPoint = Join-Path $root 'Invoke-VmScenario.ps1'
     $valid = & $entryPoint -ScenarioPath (Join-Path $root 'examples/smoke.psd1') -ValidateOnly
     Assert ($valid.StepIds.Count -eq 2) 'The public validation command did not return both smoke steps.'
