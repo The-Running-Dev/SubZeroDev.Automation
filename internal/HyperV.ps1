@@ -264,8 +264,16 @@ function Get-GuestStepState($session, [string]$task, [int]$desktop, [string]$out
         $t = Get-ScheduledTask -TaskName $task
         $info = Get-ScheduledTaskInfo -InputObject $t
         $prompts = @(Get-CimInstance Win32_Process -Filter "Name='consent.exe' AND SessionId=$desktop" | ForEach-Object {
-            if ($_.ExecutablePath -ne "$env:SystemRoot\System32\consent.exe") { throw 'The elevation prompt process could not be verified.' }
-            "$($_.ProcessId):$($_.CreationDate.ToUniversalTime().Ticks)"
+            $process = $_
+            # A prompt that is starting or closing has no readable path for a moment; look again before refusing it.
+            for ($try = 0; $process -and -not $process.ExecutablePath -and $try -lt 10; $try++) {
+                Start-Sleep -Milliseconds 200
+                $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ProcessId) AND Name='consent.exe'" |
+                    Where-Object { $_.CreationDate -eq $process.CreationDate }
+            }
+            if (-not $process) { return }
+            if ($process.ExecutablePath -ne "$env:SystemRoot\System32\consent.exe") { throw 'The elevation prompt process could not be verified.' }
+            "$($process.ProcessId):$($process.CreationDate.ToUniversalTime().Ticks)"
         })
         [pscustomobject]@{
             Done = $t.State -notin 'Running','Queued' -and $info.LastTaskResult -notin 267009,267011
