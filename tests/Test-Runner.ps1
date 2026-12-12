@@ -33,6 +33,39 @@ try {
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         & powershell.exe -NoProfile -OutputFormat Text -EncodedCommand $encoded
         Assert ($LASTEXITCODE -eq 0) 'Windows PowerShell 5.1 guest parsing failed.'
+
+        # A click that raises a UAC prompt can come back as E_UNEXPECTED; any other Invoke failure must still stop the hook.
+        $invokeCheck = {
+            $ErrorActionPreference = 'Stop'
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            . (Join-Path $guestPath 'Desktop.ps1')
+            function New-FakeControl([bool]$Enabled, [int]$HResult) {
+                $pattern = [pscustomobject]@{ HResult = $HResult; Count = 0 }
+                $pattern | Add-Member ScriptMethod Invoke {
+                    $this.Count++
+                    if ($this.HResult) { throw [Runtime.InteropServices.COMException]::new('Invoke failed.', $this.HResult) }
+                }
+                $control = [pscustomobject]@{ Current = [pscustomobject]@{ IsEnabled = $Enabled }; Pattern = $pattern }
+                $control | Add-Member ScriptMethod GetCurrentPattern { param($id) $this.Pattern }
+                $control
+            }
+            $clean = New-FakeControl $true 0
+            Invoke-AppControl $clean
+            if ($clean.Pattern.Count -ne 1) { throw 'A working control was not invoked once.' }
+            $unexpected = New-FakeControl $true (-2147418113)
+            Invoke-AppControl $unexpected 3>$null
+            if ($unexpected.Pattern.Count -ne 1) { throw 'An E_UNEXPECTED click was not attempted once.' }
+            $denied = $false
+            try { Invoke-AppControl (New-FakeControl $true (-2147024891)) } catch { $denied = $true }
+            if (-not $denied) { throw 'An access-denied Invoke was swallowed.' }
+            $disabled = $false
+            try { Invoke-AppControl (New-FakeControl $false 0) } catch { $disabled = $_.Exception.Message -eq 'The selected control is disabled.' }
+            if (-not $disabled) { throw 'A disabled control was invoked.' }
+        }
+        $command = '$guestPath = ' + "'$guestPath'" + [Environment]::NewLine + $invokeCheck.ToString()
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        & powershell.exe -NoProfile -OutputFormat Text -EncodedCommand $encoded
+        Assert ($LASTEXITCODE -eq 0) 'Invoke-AppControl handled an Invoke failure incorrectly.'
     }
 
     $entryPoint = Join-Path $root 'Invoke-VmScenario.ps1'

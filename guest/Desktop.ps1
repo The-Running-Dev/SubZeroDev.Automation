@@ -35,7 +35,17 @@ function Find-AppControl([IntPtr]$WindowHandle, [string]$AutomationId, [string]$
 
 function Invoke-AppControl($Control) {
     if (-not $Control.Current.IsEnabled) { throw 'The selected control is disabled.' }
-    $Control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $pattern = $Control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    try { $pattern.Invoke() }
+    catch {
+        # A button that raises a UAC prompt keeps its window busy while Windows switches to the secure
+        # desktop, and UI Automation then reports E_UNEXPECTED although the click was delivered.
+        # The caller must still check the click's effect, such as the prompt or a new window.
+        $cause = $_.Exception
+        while ($cause -and $cause.HResult -ne -2147418113) { $cause = $cause.InnerException }
+        if (-not $cause) { throw }
+        Write-Warning 'UI Automation reported E_UNEXPECTED after the click; check its effect.'
+    }
 }
 
 function Save-DesktopScreenshot([string]$Path) {

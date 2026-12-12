@@ -138,7 +138,7 @@ Save-DesktopScreenshot -Path (Join-Path $Context.OutputPath 'launched.png')
 [pscustomobject]@{ ProcessName = $window.ProcessName; Title = $window.MainWindowTitle }
 ```
 
-See [the desktop helpers](../guest/Desktop.ps1) for `Wait-AppWindow`, `Find-AppControl`, `Invoke-AppControl`, and `Save-DesktopScreenshot`. Stage companion scripts or fixtures as named packages so the hook can find them inside the VM.
+See [the desktop helpers](../guest/Desktop.ps1) for `Wait-AppWindow`, `Find-AppControl`, `Invoke-AppControl`, and `Save-DesktopScreenshot`. `Invoke-AppControl` continues with a warning when UI Automation reports `E_UNEXPECTED`, which happens when the click raises a UAC prompt, so check what the click should have changed. Stage companion scripts or fixtures as named packages so the hook can find them inside the VM.
 
 ## Apply the Pattern Across Apps
 
