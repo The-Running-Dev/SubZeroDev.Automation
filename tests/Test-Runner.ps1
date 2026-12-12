@@ -108,35 +108,43 @@ try {
     }
 
     & {
-        # A prompt behind other windows must be raised by its taskbar button, or the step fails without sending keys.
-        function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) if ($ScriptBlock.ToString().Contains('ConvertFrom-Json')) { $script:report } }
-        function Start-GuestTask { param($session, $name, $account, $level, $command, $limit) $script:taskCommand = $command }
+        # A prompt behind other windows must reach the secure desktop before any key is sent, or the step fails.
+        function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) if ($ScriptBlock.ToString().Contains('ConvertFrom-Json')) { $script:reports[$script:tasks.Count - 1] } }
+        function Start-GuestTask { param($session, $name, $account, $level, $command, $limit) $script:tasks.Add($command) }
         function Stop-GuestTask {}
         function Start-Sleep {}
         function Get-CimAssociatedInstance { 'mouse' }
         function Invoke-VirtualMethod { param($target, $method, $arguments) $script:clicks.Add($method) }
+        $behind = [pscustomobject]@{ Found = $true; Stable = $true; Background = $true; Secure = $false; X = 10; Y = 20 }
+        $front = [pscustomobject]@{ Found = $false; Background = $false; Secure = $true }
         $cases = @(
-            @{ Report = $null; Fault = '*did not report*' }
-            @{ Report = [pscustomobject]@{ Found = $false; Background = $true }; Fault = '*taskbar button was not found*' }
-            @{ Report = [pscustomobject]@{ Found = $false; Background = $false; Error = 'UIA failed' }; Fault = '*UIA failed*' }
-            @{ Report = [pscustomobject]@{ Found = $false; Background = $false }; Fault = $null; Clicks = 0 }
-            @{ Report = [pscustomobject]@{ Found = $true; Background = $true; X = 10; Y = 20 }; Fault = $null; Clicks = 2 }
+            @{ Reports = @($null); Fault = '*did not report*'; Clicks = 0 }
+            @{ Reports = @([pscustomobject]@{ Found = $false; Stable = $false; Background = $true; Secure = $false }); Fault = '*not found at a settled position*'; Clicks = 0 }
+            @{ Reports = @([pscustomobject]@{ Found = $true; Stable = $false; Background = $true; Secure = $false }); Fault = '*not found at a settled position*'; Clicks = 0 }
+            @{ Reports = @([pscustomobject]@{ Found = $false; Background = $false; Secure = $false; Error = 'UIA failed' }); Fault = '*UIA failed*'; Clicks = 0 }
+            @{ Reports = @([pscustomobject]@{ Found = $false; Background = $false; Secure = $false }); Fault = $null; Clicks = 0 }
+            @{ Reports = @($front); Fault = $null; Clicks = 0 }
+            @{ Reports = @($behind, $front); Fault = $null; Clicks = 2 }
+            @{ Reports = @($behind, $behind); Fault = '*stayed behind other windows*'; Clicks = 2 }
         )
         foreach ($case in $cases) {
-            $script:report = $case.Report
+            $script:reports = $case.Reports
+            $script:tasks = [Collections.Generic.List[string]]::new()
             $script:clicks = [Collections.Generic.List[string]]::new()
             $fault = try { Show-BackgroundPrompt 's' 'vm' 'task' 'C:\root' 'C:\out' 'TestAdmin' 1 3 0; $null } catch { $_.Exception.Message }
-            if ($case.Fault) {
-                Assert ("$fault" -like $case.Fault -and $script:clicks.Count -eq 0) "A background prompt that was not raised did not fail cleanly: $fault"
-            } else {
-                Assert (-not $fault -and $script:clicks.Count -eq $case.Clicks) "Prompt raising clicked $($script:clicks.Count) times: $fault"
-            }
-            Assert ($script:taskCommand -like "*prompt-3-button.json*") 'The prompt search result was not kept per prompt.'
+            if ($case.Fault) { Assert ("$fault" -like $case.Fault) "A background prompt that was not raised did not fail cleanly: $fault" }
+            else { Assert (-not $fault) "Prompt raising failed: $fault" }
+            Assert ($script:clicks.Count -eq $case.Clicks) "Prompt raising clicked $($script:clicks.Count) times: $fault"
+            Assert ($script:tasks.Count -eq $case.Reports.Count -and $script:tasks[0] -like '*prompt-3-raise-1.json*') 'The prompt search did not run once per attempt with a per-prompt result.'
         }
     }
 
     function Invoke-Command {
         param($Session, $ArgumentList, $ScriptBlock)
+        if ($ScriptBlock.ToString().Contains('Test-Path') -and $ScriptBlock.ToString().Contains('wizard.json')) {
+            if ($script:testMode -eq 'wizard-failed') { 'Unsupported Pattern.' }
+            return
+        }
         if ($ScriptBlock.ToString().Contains('Set-Content')) {
             $script:guestConfig = $ArgumentList[-1] | ConvertFrom-Json
         }
@@ -163,20 +171,21 @@ try {
             'unexpected' { 'a' }
             default { }
         }
-        [pscustomobject]@{ Done = -not $prompt; Code = $script:taskExit; Prompts = @($prompt | Where-Object { $_ }); Ready = $true }
+        [pscustomobject]@{ Done = -not $prompt -and $script:testMode -ne 'wizard-failed'; Code = $script:taskExit; Prompts = @($prompt | Where-Object { $_ }); Ready = $true }
     }
     $account = [pscustomobject]@{ Sid = 'test'; Name = 'test' }
     $step = [pscustomobject]@{
         Id = 'test'; Script = $null; Account = 'Administrator'; Integrity = 'Limited'; WizardButtons = @()
         LaunchSearch = $null; TimeoutSeconds = 5; PromptWaitSeconds = 0; PromptAnswers = @('Yes')
     }
-    foreach ($case in 'missing','unexpected','extra','msi-failed','passed') {
+    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','passed') {
         $script:testMode = $case
         $script:poll = 0
         $script:sent = [Collections.Generic.List[string]]::new()
         $script:guestStatus = if ($case -eq 'msi-failed') { 'Failed' } else { 'Passed' }
         $script:taskExit = if ($case -eq 'msi-failed') { 1 } else { 0 }
         $step.PromptAnswers = @(if ($case -in 'missing','extra') { 'Yes' })
+        $step.WizardButtons = @(if ($case -eq 'wizard-failed') { 'Next' })
         $result = Invoke-ScenarioStep 'test' ([guid]::Empty) (Join-Path $scratch 'guest') $scratch $step $account $account 1 $null $fromJson.Variables
         Assert ($script:guestConfig.Variables.ScreenshotName -eq 'desktop.png') 'App variables did not reach the guest configuration.'
         if ($case -eq 'passed') {
@@ -188,6 +197,8 @@ try {
         if ($case -eq 'unexpected') { Assert (($script:sent -join ',') -eq 'Cancel') 'Unexpected prompt did not get Cancel.' }
         if ($case -eq 'extra') { Assert (($script:sent -join ',') -eq 'Yes,Cancel') 'The runner repeated a positive answer.' }
         if ($case -eq 'msi-failed') { Assert ($result.Error -like '*MSI exit 1603*') 'MSI failure was not reported.' }
+        # A wizard that gave up must end the step with its own error, not a timeout.
+        if ($case -eq 'wizard-failed') { Assert ($result.Error -like '*MSI wizard control task failed. Unsupported Pattern*') "Wizard failure was misreported: $($result.Error)" }
     }
 
     $nested = New-Item -ItemType Directory -Path (Join-Path $scratch 'evidence')
