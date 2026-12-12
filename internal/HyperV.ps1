@@ -1,3 +1,7 @@
+# Start search waits this long for results before pressing Enter, and this long after closing an empty search.
+$StartSearchSettleSeconds = 3
+$StartSearchRetrySeconds = 10
+
 function Open-GuestSession([guid]$id, [pscredential]$credential, [int]$timeoutSeconds = 300) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -268,6 +272,7 @@ function Get-GuestStepState($session, [string]$task, [int]$desktop, [string]$out
             Code = $info.LastTaskResult; Prompts = $prompts; Ready = Test-Path -LiteralPath "$output\ready"
             StartMenuReady = Test-Path -LiteralPath "$output\start-open"
             SearchReady = Test-Path -LiteralPath "$output\search-open"
+            SearchEmpty = Test-Path -LiteralPath "$output\search-empty"
         }
     }
 }
@@ -440,7 +445,7 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             Start-GuestTask $session "$name-wizard" $account.Name $level $wizardCommand ($step.TimeoutSeconds + 15)
         }
         if ($step.LaunchSearch) {
-            $watchCommand = "& '$root\input\guest\Watch-StartMenu.ps1' -OutputPath '$output' -Desktop $desktop -TimeoutSeconds $($step.TimeoutSeconds)"
+            $watchCommand = "& '$root\input\guest\Watch-StartMenu.ps1' -OutputPath '$output' -Desktop $desktop -TimeoutSeconds $($step.TimeoutSeconds) -StepData '$root\input\$($step.Id).json'"
             Start-GuestTask $session "$name-start" $account.Name Limited $watchCommand ($step.TimeoutSeconds + 15)
         }
         Start-GuestTask $session $name $account.Name $level $command ($step.TimeoutSeconds + 15)
@@ -448,6 +453,8 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
         $completed = $null
         $launched = -not $step.LaunchSearch
         $launchPhase = 'Ready'
+        $searchAttempts = 0
+        $searchTimer = [Diagnostics.Stopwatch]::new()
         $settled = $false
         $wizardCheck = [Diagnostics.Stopwatch]::StartNew()
         while ($timer.Elapsed.TotalSeconds -lt $step.TimeoutSeconds) {
@@ -476,8 +483,11 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             if ($active.Count -eq 0 -and -not $launched -and $state.Ready -and -not $state.Done) {
                 switch ($launchPhase) {
                     'Ready' {
+                        $searchAttempts++
                         Invoke-Command -Session $session -ArgumentList $output -ScriptBlock {
-                            param($path) New-Item -ItemType File -Path "$path\watch-start" -Force | Out-Null
+                            param($path)
+                            Remove-Item -LiteralPath "$path\start-open","$path\search-open","$path\search-empty" -Force -ErrorAction SilentlyContinue
+                            New-Item -ItemType File -Path "$path\watch-start" -Force | Out-Null
                         }
                         Send-VirtualKeys $virtual @(0x11,0x1B)
                         $launchPhase = 'Start'
@@ -489,10 +499,23 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
                         }
                     }
                     'Search' {
-                        if ($state.SearchReady) {
+                        if ($state.SearchReady -and -not $searchTimer.IsRunning) { $searchTimer.Restart() }
+                        if ($state.SearchEmpty) {
+                            # A shortcut installed moments ago can be missing from the search index; close the pane and search again.
+                            if ($searchAttempts -ge 5) { throw "Start search found no result for '$($step.LaunchSearch)' after $searchAttempts attempts." }
+                            Send-VirtualKeys $virtual @(0x1B)
+                            Invoke-Command -Session $session -ArgumentList $output -ScriptBlock {
+                                param($path) Remove-Item -LiteralPath "$path\watch-start","$path\start-open","$path\search-open","$path\search-empty" -Force -ErrorAction SilentlyContinue
+                            }
+                            $searchTimer.Restart()
+                            $launchPhase = 'Retry'
+                        } elseif ($state.SearchReady -and $searchTimer.Elapsed.TotalSeconds -ge $StartSearchSettleSeconds) {
                             Send-VirtualKeys $virtual @(0x0D)
                             $launched = $true
                         }
+                    }
+                    'Retry' {
+                        if ($searchTimer.Elapsed.TotalSeconds -ge $StartSearchRetrySeconds) { $searchTimer.Reset(); $launchPhase = 'Ready' }
                     }
                 }
             }

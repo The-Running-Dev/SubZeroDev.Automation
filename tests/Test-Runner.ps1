@@ -197,6 +197,13 @@ try {
     function Save-VirtualScreen {}
     function Start-Sleep {}
     function Send-PromptAnswer { param($vm,$answer,$credential) $script:sent.Add($answer) }
+    function Send-VirtualText { param($vm,$value) $script:typed++ }
+    function Send-VirtualKeys {
+        param($vm,$keys)
+        switch ($keys -join ',') { '17,27' { $script:opens++ } '27' { $script:escapes++ } '13' { $script:entered = $true } }
+    }
+    $StartSearchSettleSeconds = 0
+    $StartSearchRetrySeconds = 0
     function Get-GuestStepState {
         $script:poll++
         $prompt = switch ($script:testMode) {
@@ -204,24 +211,33 @@ try {
             'unexpected' { 'a' }
             default { }
         }
-        [pscustomobject]@{ Done = -not $prompt -and $script:testMode -ne 'wizard-failed'; Code = $script:taskExit; Prompts = @($prompt | Where-Object { $_ }); Ready = $true }
+        $searching = $script:testMode -like 'search-*'
+        $searchOpen = $script:typed -gt $script:escapes
+        [pscustomobject]@{
+            Done = -not $prompt -and $script:testMode -ne 'wizard-failed' -and (-not $searching -or $script:entered)
+            Code = $script:taskExit; Prompts = @($prompt | Where-Object { $_ }); Ready = $true
+            StartMenuReady = $script:opens -gt $script:escapes; SearchReady = $searchOpen
+            SearchEmpty = $searchOpen -and ($script:testMode -eq 'search-empty' -or ($script:testMode -eq 'search-retry' -and $script:opens -eq 1))
+        }
     }
     $account = [pscustomobject]@{ Sid = 'test'; Name = 'test' }
     $step = [pscustomobject]@{
         Id = 'test'; Script = $null; Account = 'Administrator'; Integrity = 'Limited'; WizardButtons = @()
         LaunchSearch = $null; TimeoutSeconds = 5; PromptWaitSeconds = 0; PromptAnswers = @('Yes')
     }
-    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','passed') {
+    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','passed') {
         $script:testMode = $case
         $script:poll = 0
+        $script:opens = 0; $script:escapes = 0; $script:typed = 0; $script:entered = $false
         $script:sent = [Collections.Generic.List[string]]::new()
         $script:guestStatus = if ($case -eq 'msi-failed') { 'Failed' } else { 'Passed' }
         $script:taskExit = if ($case -eq 'msi-failed') { 1 } else { 0 }
         $step.PromptAnswers = @(if ($case -in 'missing','extra') { 'Yes' })
         $step.WizardButtons = @(if ($case -eq 'wizard-failed') { 'Next' })
+        $step.LaunchSearch = if ($case -like 'search-*') { 'Test App' } else { $null }
         $result = Invoke-ScenarioStep 'test' ([guid]::Empty) (Join-Path $scratch 'guest') $scratch $step $account $account 1 $null $fromJson.Variables
         Assert ($script:guestConfig.Variables.ScreenshotName -eq 'desktop.png') 'App variables did not reach the guest configuration.'
-        if ($case -eq 'passed') {
+        if ($case -in 'passed','search-retry') {
             Assert ($result.Status -eq 'Passed') 'The valid step did not pass.'
         } else {
             Assert ($result.Status -eq 'Failed') "The $case step incorrectly passed."
@@ -232,6 +248,11 @@ try {
         if ($case -eq 'msi-failed') { Assert ($result.Error -like '*MSI exit 1603*') 'MSI failure was not reported.' }
         # A wizard that gave up must end the step with its own error, not a timeout.
         if ($case -eq 'wizard-failed') { Assert ($result.Error -like '*MSI wizard control task failed. Unsupported Pattern*') "Wizard failure was misreported: $($result.Error)" }
+        # A Start search that finds nothing is closed and repeated, never launched with Enter.
+        if ($case -eq 'search-retry') { Assert ($script:opens -eq 2 -and $script:escapes -eq 1 -and $script:entered) "An empty Start search was not retried: $($result.Error)" }
+        if ($case -eq 'search-empty') {
+            Assert ($result.Error -like "*Start search found no result for 'Test App' after 5 attempts*" -and -not $script:entered) "An empty Start search was misreported: $($result.Error)"
+        }
     }
 
     $nested = New-Item -ItemType Directory -Path (Join-Path $scratch 'evidence')

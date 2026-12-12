@@ -34,7 +34,7 @@ An unknown top-level field is an error. Field names are case-sensitive.
 | `Context` | Required for `AssertMsi` | Expected registration context, `User`, `Machine`, or `Absent`. The query checks the executing user's and machine's MSI contexts |
 | `InstallPath` | Unset | Optional path check for `AssertMsi`. Expands guest environment variables. Expects the path to be absent when `Context` is `Absent` |
 | `Script` | Required for `Script` action; optional otherwise | Relative path to an app-owned `.ps1` hook. When paired with a built-in action, the hook runs after that action's checks |
-| `LaunchSearch` | Unset | Printable ASCII Start-menu search string, up to 100 characters. Pair it with a hook that waits for the application window |
+| `LaunchSearch` | Unset | Printable ASCII Start-menu search string, up to 100 characters. Pair it with a hook that waits for the application window. When English Windows shows "No results found" for the string, the runner closes the search and tries again up to five times, about 15 seconds apart |
 | `WizardButtons` | `[]` | Ordered MSI button labels, with access-key ampersands omitted. Supported for MSI install and uninstall steps running directly under the selected account. The driver requires one enabled match for each label |
 | `Assertions` | Required for `AssertState`; optional otherwise | Ordered read-only checks to run after the built-in action's exit code check and before its hook |
 | `AssertionWaitSeconds` | `0` | Time to poll for the state checks to pass, up to 120 seconds and less than the step timeout |
