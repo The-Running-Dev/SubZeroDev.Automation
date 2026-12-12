@@ -61,11 +61,28 @@ try {
             $disabled = $false
             try { Invoke-AppControl (New-FakeControl $false 0) } catch { $disabled = $_.Exception.Message -eq 'The selected control is disabled.' }
             if (-not $disabled) { throw 'A disabled control was invoked.' }
+            # A screenshot taken while Windows switches back from a UAC prompt fails with an invalid handle.
+            function Copy-DesktopImage([string]$Path) {
+                $script:copies++
+                if ($script:copies -le $script:failures) {
+                    $inner = [ComponentModel.Win32Exception]::new($script:copyError)
+                    throw [Management.Automation.MethodInvocationException]::new('Exception calling "CopyFromScreen" with "5" argument(s)', $inner)
+                }
+            }
+            $script:copies = 0; $script:failures = 2; $script:copyError = 6
+            Save-DesktopScreenshot 'shot.png'
+            if ($script:copies -ne 3) { throw "A screenshot during a desktop switch was not retried: $script:copies copies." }
+            $script:copies = 0; $script:failures = 99
+            $gaveUp = try { Save-DesktopScreenshot 'shot.png' 1; '' } catch { $_.Exception.Message }
+            if ($gaveUp -notlike 'The desktop could not be captured for 1 seconds*') { throw "A desktop that never returned was misreported: $gaveUp" }
+            $script:copies = 0; $script:copyError = 5
+            $other = try { Save-DesktopScreenshot 'shot.png'; '' } catch { $_.Exception.InnerException.NativeErrorCode }
+            if ($script:copies -ne 1 -or $other -ne 5) { throw 'A screenshot failure other than an invalid handle was retried or hidden.' }
         }
         $command = '$guestPath = ' + "'$guestPath'" + [Environment]::NewLine + $invokeCheck.ToString()
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         & powershell.exe -NoProfile -OutputFormat Text -EncodedCommand $encoded
-        Assert ($LASTEXITCODE -eq 0) 'Invoke-AppControl handled an Invoke failure incorrectly.'
+        Assert ($LASTEXITCODE -eq 0) 'Invoke-AppControl or Save-DesktopScreenshot handled a failure incorrectly.'
     }
 
     $entryPoint = Join-Path $root 'Invoke-VmScenario.ps1'
