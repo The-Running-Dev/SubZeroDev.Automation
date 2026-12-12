@@ -107,6 +107,34 @@ try {
         } finally { $log.Dispose(); $denied.Dispose() }
     }
 
+    & {
+        # A prompt behind other windows must be raised by its taskbar button, or the step fails without sending keys.
+        function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) if ($ScriptBlock.ToString().Contains('ConvertFrom-Json')) { $script:report } }
+        function Start-GuestTask { param($session, $name, $account, $level, $command, $limit) $script:taskCommand = $command }
+        function Stop-GuestTask {}
+        function Start-Sleep {}
+        function Get-CimAssociatedInstance { 'mouse' }
+        function Invoke-VirtualMethod { param($target, $method, $arguments) $script:clicks.Add($method) }
+        $cases = @(
+            @{ Report = $null; Fault = '*did not report*' }
+            @{ Report = [pscustomobject]@{ Found = $false; Background = $true }; Fault = '*taskbar button was not found*' }
+            @{ Report = [pscustomobject]@{ Found = $false; Background = $false; Error = 'UIA failed' }; Fault = '*UIA failed*' }
+            @{ Report = [pscustomobject]@{ Found = $false; Background = $false }; Fault = $null; Clicks = 0 }
+            @{ Report = [pscustomobject]@{ Found = $true; Background = $true; X = 10; Y = 20 }; Fault = $null; Clicks = 2 }
+        )
+        foreach ($case in $cases) {
+            $script:report = $case.Report
+            $script:clicks = [Collections.Generic.List[string]]::new()
+            $fault = try { Show-BackgroundPrompt 's' 'vm' 'task' 'C:\root' 'C:\out' 'TestAdmin' 1 3 0; $null } catch { $_.Exception.Message }
+            if ($case.Fault) {
+                Assert ("$fault" -like $case.Fault -and $script:clicks.Count -eq 0) "A background prompt that was not raised did not fail cleanly: $fault"
+            } else {
+                Assert (-not $fault -and $script:clicks.Count -eq $case.Clicks) "Prompt raising clicked $($script:clicks.Count) times: $fault"
+            }
+            Assert ($script:taskCommand -like "*prompt-3-button.json*") 'The prompt search result was not kept per prompt.'
+        }
+    }
+
     function Invoke-Command {
         param($Session, $ArgumentList, $ScriptBlock)
         if ($ScriptBlock.ToString().Contains('Set-Content')) {

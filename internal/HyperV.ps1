@@ -352,29 +352,32 @@ function Send-PromptAnswer($vm, [string]$answer, [pscredential]$admin) {
     }
 }
 
-function Show-BackgroundPrompt($session, $vm, [string]$task, [string]$root, [string]$output, [string]$account, [int]$desktop) {
-    $result = "$output\prompt-button.json"
+function Show-BackgroundPrompt($session, $vm, [string]$task, [string]$root, [string]$output, [string]$account, [int]$desktop, [int]$ordinal, [int]$waitSeconds = 40) {
+    # Keys must never go to whatever window is in front: a background prompt that cannot be raised fails the step instead.
+    $result = "$output\prompt-$ordinal-button.json"
     Invoke-Command -Session $session -ArgumentList $result -ScriptBlock {
         param($p) if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction Stop }
     }
     try {
-        Start-GuestTask $session $task $account Limited "& '$root\input\guest\Find-PromptButton.ps1' -OutputPath '$result' -Desktop $desktop" 12
+        Start-GuestTask $session $task $account Limited "& '$root\input\guest\Find-PromptButton.ps1' -OutputPath '$result' -Desktop $desktop" ($waitSeconds + 10)
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {
             $point = Invoke-Command -Session $session -ArgumentList $result -ScriptBlock {
                 param($p) if (Test-Path -LiteralPath $p) { Get-Content -LiteralPath $p -Raw | ConvertFrom-Json }
             }
-            if ($point) {
-                if ($point.Found) {
-                    $mouse = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_SyntheticMouse
-                    $null = Invoke-VirtualMethod $mouse SetAbsolutePosition @{ horizontalPosition = [int]$point.X; verticalPosition = [int]$point.Y }
-                    $null = Invoke-VirtualMethod $mouse ClickButton @{ buttonIndex = [uint32]1 }
-                }
-                return
-            }
+            if ($point) { break }
             Start-Sleep -Milliseconds 400
-        } while ($timer.Elapsed.TotalSeconds -lt 8)
+        } while ($timer.Elapsed.TotalSeconds -lt $waitSeconds)
     } finally { Stop-GuestTask $session $task }
+    if (-not $point) { throw "The search for elevation prompt $ordinal did not report within $waitSeconds seconds." }
+    if ($point.PSObject.Properties['Error'] -and $point.Error) { throw "The search for elevation prompt $ordinal failed: $($point.Error)" }
+    if (-not $point.Background) { return }
+    if (-not $point.Found) { throw "Elevation prompt $ordinal opened behind other windows and its taskbar button was not found." }
+    $mouse = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_SyntheticMouse
+    $null = Invoke-VirtualMethod $mouse SetAbsolutePosition @{ horizontalPosition = [int]$point.X; verticalPosition = [int]$point.Y }
+    $null = Invoke-VirtualMethod $mouse ClickButton @{ buttonIndex = [uint32]1 }
+    # Let the secure desktop replace the user's desktop before frames are compared.
+    Start-Sleep -Seconds 2
 }
 
 function Wait-PromptFrame($session, $vm, [string]$task, [int]$desktop, [string]$output, [string]$prompt, [string]$path) {
@@ -451,7 +454,7 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
                 $decision = Get-PromptDecision $step.PromptAnswers $prompts.Count
                 $ordinal = $prompts.Count + 1
                 $prompts.Add([ordered]@{ Ordinal = $ordinal; Answer = $decision.Answer; Expected = $decision.Expected })
-                Show-BackgroundPrompt $session $virtual "$name-prompt" $root $output $account.Name $desktop
+                Show-BackgroundPrompt $session $virtual "$name-prompt" $root $output $account.Name $desktop $ordinal
                 Wait-PromptFrame $session $virtual $name $desktop $output $active[0] (Join-Path $hostEvidence "prompt-$ordinal.png")
                 Send-PromptAnswer $virtual $decision.Answer $admin
                 if (-not $decision.Expected) { $result.FailureKind = 'PromptMismatch'; throw "Unexpected elevation prompt $ordinal was cancelled." }
