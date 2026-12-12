@@ -354,30 +354,33 @@ function Send-PromptAnswer($vm, [string]$answer, [pscredential]$admin) {
 
 function Show-BackgroundPrompt($session, $vm, [string]$task, [string]$root, [string]$output, [string]$account, [int]$desktop, [int]$ordinal, [int]$waitSeconds = 40) {
     # Keys must never go to whatever window is in front: a background prompt that cannot be raised fails the step instead.
-    $result = "$output\prompt-$ordinal-button.json"
-    Invoke-Command -Session $session -ArgumentList $result -ScriptBlock {
-        param($p) if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction Stop }
+    foreach ($attempt in 1..2) {
+        $result = "$output\prompt-$ordinal-raise-$attempt.json"
+        Invoke-Command -Session $session -ArgumentList $result -ScriptBlock {
+            param($p) if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction Stop }
+        }
+        $point = $null
+        try {
+            Start-GuestTask $session $task $account Limited "& '$root\input\guest\Find-PromptButton.ps1' -OutputPath '$result' -Desktop $desktop" ($waitSeconds + 10)
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                $point = Invoke-Command -Session $session -ArgumentList $result -ScriptBlock {
+                    param($p) if (Test-Path -LiteralPath $p) { Get-Content -LiteralPath $p -Raw | ConvertFrom-Json }
+                }
+                if ($point) { break }
+                Start-Sleep -Milliseconds 400
+            } while ($timer.Elapsed.TotalSeconds -lt $waitSeconds)
+        } finally { Stop-GuestTask $session $task }
+        if (-not $point) { throw "The search for elevation prompt $ordinal did not report within $waitSeconds seconds." }
+        if ($point.PSObject.Properties['Error'] -and $point.Error) { throw "The search for elevation prompt $ordinal failed: $($point.Error)" }
+        if ($point.Secure -or -not $point.Background) { return }
+        if ($attempt -eq 2) { throw "Elevation prompt $ordinal stayed behind other windows after its taskbar button was clicked." }
+        if (-not ($point.Found -and $point.Stable)) { throw "Elevation prompt $ordinal opened behind other windows and its taskbar button was not found at a settled position." }
+        $mouse = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_SyntheticMouse
+        $null = Invoke-VirtualMethod $mouse SetAbsolutePosition @{ horizontalPosition = [int]$point.X; verticalPosition = [int]$point.Y }
+        $null = Invoke-VirtualMethod $mouse ClickButton @{ buttonIndex = [uint32]1 }
+        Start-Sleep -Seconds 2
     }
-    try {
-        Start-GuestTask $session $task $account Limited "& '$root\input\guest\Find-PromptButton.ps1' -OutputPath '$result' -Desktop $desktop" ($waitSeconds + 10)
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            $point = Invoke-Command -Session $session -ArgumentList $result -ScriptBlock {
-                param($p) if (Test-Path -LiteralPath $p) { Get-Content -LiteralPath $p -Raw | ConvertFrom-Json }
-            }
-            if ($point) { break }
-            Start-Sleep -Milliseconds 400
-        } while ($timer.Elapsed.TotalSeconds -lt $waitSeconds)
-    } finally { Stop-GuestTask $session $task }
-    if (-not $point) { throw "The search for elevation prompt $ordinal did not report within $waitSeconds seconds." }
-    if ($point.PSObject.Properties['Error'] -and $point.Error) { throw "The search for elevation prompt $ordinal failed: $($point.Error)" }
-    if (-not $point.Background) { return }
-    if (-not $point.Found) { throw "Elevation prompt $ordinal opened behind other windows and its taskbar button was not found." }
-    $mouse = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_SyntheticMouse
-    $null = Invoke-VirtualMethod $mouse SetAbsolutePosition @{ horizontalPosition = [int]$point.X; verticalPosition = [int]$point.Y }
-    $null = Invoke-VirtualMethod $mouse ClickButton @{ buttonIndex = [uint32]1 }
-    # Let the secure desktop replace the user's desktop before frames are compared.
-    Start-Sleep -Seconds 2
 }
 
 function Wait-PromptFrame($session, $vm, [string]$task, [int]$desktop, [string]$output, [string]$prompt, [string]$path) {
@@ -446,8 +449,18 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
         $launched = -not $step.LaunchSearch
         $launchPhase = 'Ready'
         $settled = $false
+        $wizardCheck = [Diagnostics.Stopwatch]::StartNew()
         while ($timer.Elapsed.TotalSeconds -lt $step.TimeoutSeconds) {
             $state = Get-GuestStepState $session $name $desktop $output
+            if ($step.WizardButtons.Count -and $wizardCheck.Elapsed.TotalSeconds -ge 2) {
+                # A wizard that gave up leaves its installer waiting on a page nobody will answer.
+                $wizardCheck.Restart()
+                $wizardFault = Invoke-Command -Session $session -ArgumentList $output -ScriptBlock {
+                    param($path) $file = "$path\wizard.json"
+                    if (Test-Path -LiteralPath $file) { $wizard = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json; if ($wizard.Status -ne 'Passed') { "$($wizard.Error)" } }
+                }
+                if ($wizardFault) { throw "MSI wizard control task failed. $wizardFault" }
+            }
             $active = @($state.Prompts)
             if ($active.Count -gt 1) { throw 'Multiple simultaneous elevation prompts have ambiguous focus.' }
             if ($active.Count -eq 1 -and $seen.Add($active[0])) {

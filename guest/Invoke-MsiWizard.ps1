@@ -7,6 +7,20 @@ try {
     $step = Get-Content -LiteralPath $StepData -Raw | ConvertFrom-Json
     if ((Get-Process -Id $PID).SessionId -ne $step.Desktop) { throw 'Unexpected desktop session.' }
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SzaWizardButton {
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool Click(IntPtr button) {
+        IntPtr dialog = GetParent(button);
+        int id = GetDlgCtrlID(button);
+        return dialog != IntPtr.Zero && id != 0 && PostMessage(dialog, 0x0111, (IntPtr)(id & 0xFFFF), button);
+    }
+}
+"@
     $root = [Windows.Automation.AutomationElement]::RootElement
     $children = [Windows.Automation.TreeScope]::Children
     $descendants = [Windows.Automation.TreeScope]::Descendants
@@ -36,7 +50,13 @@ try {
                 })
                 if ($buttons.Count -gt 1) { throw "Multiple enabled MSI buttons match '$name'." }
                 if ($buttons.Count -eq 1) {
-                    $buttons[0].Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    $invoke = $null
+                    if ($buttons[0].Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke() }
+                    else {
+                        # Windows Installer dialog buttons may not offer Invoke; tell the dialog the button was clicked.
+                        $handle = [IntPtr]$buttons[0].Element.Current.NativeWindowHandle
+                        if ($handle -eq [IntPtr]::Zero -or -not [SzaWizardButton]::Click($handle)) { throw "The MSI '$name' button could not be pressed." }
+                    }
                     $lastPage = $buttons[0].Page
                     $pressed.Add($name)
                     $invoked = $true
