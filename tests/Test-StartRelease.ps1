@@ -25,8 +25,10 @@ catch { [Console]::Out.WriteLine("ERROR: $($_.Exception.Message)"); exit 1 }
 $stubs = New-Item -ItemType Directory -Path (Join-Path $scratch 'stubs')
 # A gh that reads the repository from files under STUB_LOG and appends each call to gh.txt:
 # contents/<path> the files at the ref, environments/<name> the environments, secrets/<environment or
-# _repository>/<name> the secrets, deploy-keys.json, runs.json. A started run is added to runs.json, and its
-# URL printed when print-url exists. watch-exit holds the exit code of gh run watch.
+# _repository>/<name> the secrets, variables/<environment or _repository>/<name> the variables,
+# deploy-keys.json, runs.json, installation.txt a GitHub App's installation as "<id> <selection>" and
+# repositories.txt its repositories. A started run is added to runs.json, and its URL printed when print-url
+# exists. watch-exit holds the exit code of gh run watch.
 Set-Content -LiteralPath (Join-Path $stubs 'gh.ps1') -Value @'
 # The stub runs in the calling script's session, which -WhatIf would otherwise reach.
 $WhatIfPreference = $false
@@ -44,9 +46,19 @@ if ($args[0] -eq 'api' -and $args[1] -match '/contents/([^?]+)\?ref=') {
 if ($args[0] -eq 'api' -and $args[1] -match '/environments/([^/]+)$') {
     exit ((Test-Path -LiteralPath (Join-Path $log 'environments' $Matches[1])) ? 0 : 1)
 }
-if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
-    $secrets = Join-Path $log 'secrets' $scope
-    if (Test-Path -LiteralPath $secrets) { (Get-ChildItem -LiteralPath $secrets).Name }
+if ($args[0] -in 'secret', 'variable' -and $args[1] -eq 'list') {
+    $folder = Join-Path $log "$($args[0])s" $scope
+    if (Test-Path -LiteralPath $folder) { Get-ChildItem -LiteralPath $folder | ForEach-Object Name }
+    exit 0
+}
+if ($args[0] -eq 'api' -and $args[1] -like 'orgs/*/installations') {
+    $file = Join-Path $log 'installation.txt'
+    if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file }
+    exit 0
+}
+if ($args[0] -eq 'api' -and $args[1] -like 'user/installations/*/repositories') {
+    $file = Join-Path $log 'repositories.txt'
+    if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file }
     exit 0
 }
 if ($args[0] -eq 'repo' -and $args[1] -eq 'deploy-key' -and $args[2] -eq 'list') {
@@ -140,6 +152,47 @@ function New-App([hashtable]$Key = @{}) {
     $app
 }
 
+# An app repository folder whose key list holds only a GitHub App in the release environment.
+function New-AppWithApp {
+    $app = New-Folder 'app'
+    $entry = [ordered]@{ AppSlug = 'sample-releases'; Repositories = @('Octo-Org/Sample.App.Distribution'); Environment = 'release' }
+    $folder = New-Item -ItemType Directory (Join-Path $app '.github')
+    ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ SchemaVersion = 1; Repository = 'Octo-Org/Sample.App'; Apps = @($entry) }) |
+        Set-Content -LiteralPath (Join-Path $folder 'release-keys.json')
+    $app
+}
+
+$appWorkflow = @'
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/create-github-app-token@0000000000000000000000000000000000000000
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+'@
+
+# A GitHub side where a release with the App can start.
+function New-AppRemote {
+    $log = New-Remote
+    Set-StubFile $log 'contents/.github/workflows/release.yml' $appWorkflow
+    Set-StubFile $log 'environments/release' ''
+    Set-StubFile $log 'secrets/release/RELEASE_APP_PRIVATE_KEY' 'x'
+    Set-StubFile $log 'variables/release/RELEASE_APP_CLIENT_ID' 'x'
+    Set-StubFile $log 'installation.txt' '42 selected'
+    Set-StubFile $log 'repositories.txt' 'Octo-Org/Sample.App.Distribution'
+    $log
+}
+
 function Invoke-Release([string]$Log, [string]$App, [string[]]$Arguments = @()) {
     $savedPath = $env:PATH
     $env:PATH = "$stubs$([IO.Path]::PathSeparator)$env:PATH"
@@ -228,6 +281,32 @@ try {
     Remove-Item -LiteralPath (Join-Path $log 'environments') -Recurse
     $result = Invoke-Release $log $app @('-WhatIf')
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'release environment does not exist') "A missing environment was not reported: $($result.Output)"
+    $checks++
+
+    # A GitHub App's secret, variable and installation are checked, and the release starts when all are in place.
+    $log = New-AppRemote
+    $result = Invoke-Release $log (New-AppWithApp) @('-NoWatch')
+    Assert ($result.ExitCode -eq 0 -and (Test-Started $log)) "A release with its App in place failed: $($result.Output)"
+    Assert ($result.Output -match 'Variable RELEASE_APP_CLIENT_ID found' -and $result.Output -match 'sample-releases is installed on Octo-Org/Sample.App.Distribution') "The App was not checked: $($result.Output)"
+    Assert ($result.Output -notmatch 'no job names environment') "A job naming the environment was warned about: $($result.Output)"
+    $checks++
+
+    # A missing variable, secret and installation are all reported, and nothing starts.
+    $log = New-AppRemote
+    Remove-Item -LiteralPath (Join-Path $log 'secrets/release/RELEASE_APP_PRIVATE_KEY'), (Join-Path $log 'variables/release/RELEASE_APP_CLIENT_ID')
+    Set-StubFile $log 'repositories.txt' 'Octo-Org/Another'
+    $result = Invoke-Release $log (New-AppWithApp)
+    foreach ($match in 'no secret RELEASE_APP_PRIVATE_KEY', 'no variable RELEASE_APP_CLIENT_ID', 'is not installed on Octo-Org/Sample.App.Distribution', 'Run Initialize-ReleaseApp.ps1, or') {
+        Assert ($result.ExitCode -ne 0 -and $result.Output -match [regex]::Escape($match)) "'$match' was not reported: $($result.Output)"
+    }
+    Assert (-not (Test-Started $log)) 'A release without its App credentials was started.'
+    $checks++
+
+    # A workflow that reads the App's credentials from a job without the environment is warned about.
+    $log = New-AppRemote
+    Set-StubFile $log 'contents/.github/workflows/release.yml' ($appWorkflow -replace '(?m)^    environment: release\r?\n', '')
+    $result = Invoke-Release $log (New-AppWithApp) @('-WhatIf')
+    Assert ($result.ExitCode -eq 0 -and $result.Output -match 'RELEASE_APP_PRIVATE_KEY, an environment secret' -and $result.Output -match 'RELEASE_APP_CLIENT_ID, an environment variable') "The missing environment: was not warned about: $($result.Output)"
     $checks++
 
     # Version checks, each refused before anything starts.
