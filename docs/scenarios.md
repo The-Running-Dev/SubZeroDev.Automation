@@ -38,6 +38,8 @@ An unknown top-level field is an error. Field names are case-sensitive.
 | `WizardButtons` | `[]` | Ordered MSI button labels, with access-key ampersands omitted. Supported for MSI install and uninstall steps running directly under the selected account. The driver requires one enabled match for each label |
 | `Assertions` | Required for `AssertState`; optional otherwise | Ordered read-only checks to run after the built-in action's exit code check and before its hook |
 | `AssertionWaitSeconds` | `0` | Time to poll for the state checks to pass, up to 120 seconds and less than the step timeout |
+| `FreshSignIn` | `false` | Restart the guest and sign the step's account in again before the step, even when its desktop is already up. Use it after a step changes something that applies at sign-in |
+| `ShellProcess` | `explorer.exe` | Process name that marks the account's desktop as ready. Set it when the app under test replaces the Windows shell, so the runner does not wait for Explorer |
 
 ### Actions
 

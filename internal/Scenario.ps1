@@ -48,7 +48,7 @@ function Read-Scenario([string]$path) {
         }
         $id = $raw['Id']
         foreach ($key in $raw.Keys) {
-            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds') {
+            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds','FreshSignIn','ShellProcess') {
                 throw "Step '$id' contains unknown field '$key'."
             }
         }
@@ -105,6 +105,10 @@ function Read-Scenario([string]$path) {
         if (($assertionWait -isnot [int] -and $assertionWait -isnot [long]) -or $assertionWait -lt 0 -or
             $assertionWait -gt 120 -or $assertionWait -ge $timeout) { throw "Invalid assertion wait in '$id'." }
         foreach ($check in $assertions) { Confirm-StateAssertion $check $id }
+        $freshSignIn = $raw['FreshSignIn'] ?? $false
+        if ($freshSignIn -isnot [bool]) { throw "FreshSignIn in '$id' must be true or false." }
+        $shell = $raw['ShellProcess'] ?? 'explorer.exe'
+        if ($shell -isnot [string] -or $shell -notmatch '^[A-Za-z0-9_. -]{1,100}\.exe$') { throw "ShellProcess in '$id' must be an .exe file name." }
         [pscustomobject]@{
             Id = $id; Account = $account; Integrity = $integrity; Action = $action
             Package = if ($package) { "$package\$([IO.Path]::GetFileName($packages[$package]))" }
@@ -113,6 +117,7 @@ function Read-Scenario([string]$path) {
             ProductCode = $raw['ProductCode']; Context = $raw['Context']; InstallPath = $raw['InstallPath']; LaunchSearch = $search
             WizardButtons = $buttons
             Assertions = $assertions; AssertionWaitSeconds = [int]$assertionWait
+            FreshSignIn = $freshSignIn; ShellProcess = $shell
         }
     }
     [pscustomobject]@{ Name = $data['Name']; Path = $file.FullName; Packages = $packages; Steps = @($steps); Variables = $variables }
