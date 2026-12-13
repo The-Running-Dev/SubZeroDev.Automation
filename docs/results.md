@@ -29,7 +29,7 @@ Use `FailureKind` to start at the failing phase. `Fixture` covers restored guest
 | Guest misses the desktop or fails the token check | Confirm both guest profiles have completed first sign-in. Close other interactive sessions and verify local group membership and UAC policy |
 | Prompt count differs | Read the step's expected sequence, host screenshots, and MSI log. Determine whether the package used the intended scope or whether another process requested elevation |
 | Installer exit code differs | Open `msi.log` and the step's `NativeExitCode`. Only list an exit code as expected when it represents the outcome the scenario asserts |
-| MSI wizard button is missing or ambiguous | Compare `WizardButtons` to the enabled names in the actual dialogs. Include the intended sequence and use labels from the fixture's language |
+| MSI wizard button is missing or ambiguous | Compare `WizardButtons` to the enabled names in the actual dialogs. Include the intended sequence and use labels from the fixture's language. Choose a wizard option, such as the install scope, with its radio label rather than a command-line property: `msiexec` uppercases property names, so it cannot set a private property such as `WixAppFolder` |
 | Hook cannot find the app or control | Check the account, process name, installed path, and UI selector against the screenshot. If the launcher starts and exits before the app appears, have the hook wait for the real app process |
 | Evidence collection failed | Check the error in `run.json` and inspect `C:\ProgramData\SubZeroDev.Automation\<run-id>\output` in the guest before another run restores the checkpoint |
 
