@@ -14,10 +14,20 @@ public static class SzaWizardButton {
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
     public static bool Click(IntPtr button) {
         IntPtr dialog = GetParent(button);
         int id = GetDlgCtrlID(button);
         return dialog != IntPtr.Zero && id != 0 && PostMessage(dialog, 0x0111, (IntPtr)(id & 0xFFFF), button);
+    }
+    // BS_RADIOBUTTON or BS_AUTORADIOBUTTON: an option in a group rather than a command.
+    public static bool IsOption(IntPtr button) {
+        int type = GetWindowLong(button, -16) & 0xF;
+        return type == 4 || type == 9;
+    }
+    public static bool IsChecked(IntPtr button) {
+        return SendMessage(button, 0x00F0, IntPtr.Zero, IntPtr.Zero) == (IntPtr)1;
     }
 }
 "@
@@ -49,6 +59,19 @@ public static class SzaWizardButton {
                     }
                 })
                 if ($buttons.Count -gt 1) { throw "Multiple enabled MSI buttons match '$name'." }
+                $handle = if ($buttons.Count -eq 1) { [IntPtr]$buttons[0].Element.Current.NativeWindowHandle } else { [IntPtr]::Zero }
+                if ($handle -ne [IntPtr]::Zero -and [SzaWizardButton]::IsOption($handle)) {
+                    # Choosing an option leaves the dialog on its page, so the next label is looked for on the same page.
+                    if (-not [SzaWizardButton]::IsChecked($handle) -and -not [SzaWizardButton]::Click($handle)) { throw "The MSI '$name' option could not be chosen." }
+                    $chosen = [Diagnostics.Stopwatch]::StartNew()
+                    while (-not [SzaWizardButton]::IsChecked($handle)) {
+                        if ($chosen.Elapsed.TotalSeconds -ge 5) { throw "The MSI '$name' option did not become selected." }
+                        Start-Sleep -Milliseconds 200
+                    }
+                    $pressed.Add($name)
+                    $invoked = $true
+                    break
+                }
                 if ($buttons.Count -eq 1) {
                     $invoke = $null
                     if ($buttons[0].Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) { $invoke.Invoke() }
