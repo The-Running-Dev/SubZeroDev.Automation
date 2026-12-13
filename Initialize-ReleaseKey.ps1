@@ -125,14 +125,7 @@ function Initialize-Key {
         Write-Host "Created $KeyPath"
     }
 
-    # Windows OpenSSH ignores a private key that any other account can read, and a file under the profile
-    # can inherit such an entry (a sandbox users group, say), so only the owner keeps access.
-    if ($IsWindows) {
-        $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        icacls $KeyPath /reset /Q | Out-Null
-        icacls $KeyPath /inheritance:r /grant:r "*${owner}:F" /Q | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Could not restrict $KeyPath to the current user." }
-    }
+    Set-OwnerOnlyAccess $KeyPath
 
     if ($isSsh) {
         # -P '' fails on a key with a passphrase, which a runner has no way to type.
@@ -173,37 +166,9 @@ function Initialize-Key {
 
     # Losing the key means every installed app or past signature that trusts it breaks, so the backup
     # comes before anything depends on it.
-    if ($BackupDirectory -ne 'SKIP') {
-        if (-not (Test-Path -LiteralPath $BackupDirectory -PathType Container)) { throw "Backup folder not found: $BackupDirectory" }
-        $backup = Join-Path $BackupDirectory (Split-Path $KeyPath -Leaf)
-        if (-not (Test-Path -LiteralPath $backup)) { Copy-Item -LiteralPath $KeyPath $backup }
-        if ((Get-FileHash -LiteralPath $backup).Hash -ne (Get-FileHash -LiteralPath $KeyPath).Hash) { throw "$backup exists but differs from $KeyPath." }
-        Write-Host "Backup verified: $backup"
-    }
+    Backup-PrivateKey $KeyPath $BackupDirectory
 
-    if ($Environment) {
-        $environmentPath = "repos/$Repository/environments/$Environment"
-        $current = gh api $environmentPath 2> $null
-        $policy = $null
-        if ($LASTEXITCODE -eq 0) { $policy = ($current | ConvertFrom-Json).PSObject.Properties['deployment_branch_policy']?.Value }
-        if (-not $policy) {
-            gh api -X PUT $environmentPath -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true' | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "Could not create or restrict the $Environment environment." }
-            $policy = [pscustomobject]@{ protected_branches = $false; custom_branch_policies = $true }
-        }
-        if ($policy.custom_branch_policies) {
-            $names = @(gh api "$environmentPath/deployment-branch-policies" --jq '.branch_policies[] | select(.type != "tag") | .name')
-            if ($LASTEXITCODE -ne 0) { throw "Could not read the $Environment environment's branch policies." }
-            if ($names -notcontains $Branch) {
-                gh api -X POST "$environmentPath/deployment-branch-policies" -f "name=$Branch" -f 'type=branch' | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "Could not allow $Branch to deploy to $Environment." }
-            }
-            Write-Host "Environment $Environment deploys from: $((@($names) + $Branch | Select-Object -Unique) -join ', ')"
-        }
-        else {
-            Write-Host "Environment $Environment deploys from protected branches only; left as it is."
-        }
-    }
+    if ($Environment) { Initialize-DeploymentEnvironment $Repository $Environment $Branch }
 
     # Piped on stdin: the private key never appears on screen, in the clipboard or on a command line.
     Get-Content -LiteralPath $KeyPath -Raw | gh secret set $SecretName @scopeArguments
@@ -323,7 +288,11 @@ else {
     if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
         throw "No key list at $configFile. Run from the repository's root folder, pass -ConfigPath, or pass -Repository and -SecretName for a one-off key."
     }
-    $keys = @((Read-KeyList $configFile $defaultBackup).Keys)
+    $list = Read-KeyList $configFile $defaultBackup
+    $keys = @($list.Keys)
+    if ($list.Apps -and -not $SecretName) {
+        Write-Host "$configFile also lists $(@($list.Apps).Count) GitHub App(s); Initialize-ReleaseApp.ps1 sets those up."
+    }
     if ($SecretName) {
         $keys = @($keys | Where-Object { $_.SecretName -eq $SecretName })
         if (-not $keys) { throw "$configFile lists no key named $SecretName." }
@@ -337,7 +306,7 @@ foreach ($key in $keys) { Initialize-Key @key }
 
 if ($saveEntry) {
     $data = $list ? $list.Data : [ordered]@{ SchemaVersion = 1; Repository = $Repository; Keys = @() }
-    $data['Keys'] = @($data['Keys']) + ,$saveEntry
+    $data['Keys'] = @($data.Contains('Keys') ? $data['Keys'] : @()) + ,$saveEntry
     Save-JsonFile $configFile $data
     Write-Host "Saved $SecretName to $configFile"
 }

@@ -22,5 +22,12 @@
       "DeployKeyTitle": "release",
       "Principal": "release@Sample.App.Distribution"
     }
+  ],
+  "Apps": [
+    {
+      "AppSlug": "octo-org-releases",
+      "Repositories": [ "Octo-Org/Sample.App.Definition" ],
+      "Environment": "release"
+    }
   ]
 }

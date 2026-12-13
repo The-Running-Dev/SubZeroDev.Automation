@@ -1,7 +1,7 @@
 #requires -Version 7.6
 <#
 .SYNOPSIS
-Starts an app's release workflow once its release keys are in place: checks every key in
+Starts an app's release workflow once its release keys are in place: checks every key and GitHub App in
 .github/release-keys.json against GitHub, reads the release version from the repository at the ref
 to release, dispatches the workflow with that version and watches the run.
 
@@ -14,8 +14,15 @@ Run it from an app repository's folder. Before anything starts it checks, for ea
 - a workflow job that reads an environment secret names that environment. A job without
   `environment:` cannot see an environment secret, so this is reported as a warning.
 
-A missing secret or deploy key stops the run. Pass -InitializeKeys to run Initialize-ReleaseKey.ps1
-first, which creates, backs up and stores whatever is missing.
+For each GitHub App in the list it checks:
+
+- the private-key secret and the client-ID variable exist in their scope;
+- the App is installed on the account that owns Repositories, and on those repositories when gh can list
+  them (with a browser sign-in it cannot, and the installation's settings page is printed instead);
+- a workflow job that reads them from an environment names that environment (a warning).
+
+A missing secret, variable, deploy key or installation stops the run. Pass -InitializeKeys to run
+Initialize-ReleaseKey.ps1 and Initialize-ReleaseApp.ps1 first, which store whatever is missing.
 
 The version is -Version, else the property -VersionProperty of -VersionFile (Directory.Build.props) at
 -Ref, read from GitHub rather than from this checkout, so it is what the workflow will see. Without
@@ -53,7 +60,7 @@ param(
     [string]$VersionProperty,
     # The workflow_dispatch input that takes the version.
     [string]$VersionInput = 'version',
-    # Runs Initialize-ReleaseKey.ps1 on the key list first.
+    # Runs Initialize-ReleaseKey.ps1 and Initialize-ReleaseApp.ps1 on the key list first.
     [switch]$InitializeKeys,
     # Returns once the run has started instead of watching it.
     [switch]$NoWatch
@@ -109,12 +116,30 @@ function Test-ReleaseKey($Key, [string]$WorkflowText) {
     }
 
     # An environment secret is invisible to a job that does not name the environment.
-    if ($Key.Environment -and $WorkflowText -and $WorkflowText -match "secrets\.$([regex]::Escape($Key.SecretName))\b") {
-        $named = "(?m)^\s*environment:\s*(\r?\n\s+name:\s*)?['`"]?$([regex]::Escape($Key.Environment))['`"]?\s*$"
-        if ($WorkflowText -notmatch $named) {
-            Write-Warning "$Workflow reads $($Key.SecretName), an environment secret of $($Key.Environment), but no job names environment: $($Key.Environment). Such a job sees an empty secret."
-        }
+    Test-WorkflowEnvironment $Workflow $WorkflowText $Key.Environment "secrets.$($Key.SecretName)" "$($Key.SecretName), an environment secret"
+    , $problems
+}
+
+# Returns the problems that would make the release fail for want of a GitHub App credential, as messages.
+function Test-ReleaseApp($App, [string]$WorkflowText) {
+    $problems = @()
+    $scope = $App.Environment ? "$($App.Repository) ($($App.Environment) environment)" : "$($App.Repository) (repository)"
+    $scopeArguments = $App.Environment ? @('-R', $App.Repository, '-e', $App.Environment) : @('-R', $App.Repository)
+    $environmentExists = $true
+    if ($App.Environment) {
+        gh api "repos/$($App.Repository)/environments/$($App.Environment)" *> $null
+        $environmentExists = $LASTEXITCODE -eq 0
     }
+    if (-not $environmentExists) { $problems += "$($App.AppSlug): the $($App.Environment) environment does not exist on $($App.Repository)." }
+    else {
+        if ((Get-SecretName $scopeArguments $scope) -notcontains $App.PrivateKeySecret) { $problems += "$($App.AppSlug): no secret $($App.PrivateKeySecret) on $scope." }
+        else { Write-Host "Secret $($App.PrivateKeySecret) found on $scope" }
+        if ((Get-VariableName $scopeArguments $scope) -notcontains $App.ClientIdVariable) { $problems += "$($App.AppSlug): no variable $($App.ClientIdVariable) on $scope." }
+        else { Write-Host "Variable $($App.ClientIdVariable) found on $scope" }
+    }
+    $problems += Test-AppInstallation $App
+    Test-WorkflowEnvironment $Workflow $WorkflowText $App.Environment "secrets.$($App.PrivateKeySecret)" "$($App.PrivateKeySecret), an environment secret"
+    Test-WorkflowEnvironment $Workflow $WorkflowText $App.Environment "vars.$($App.ClientIdVariable)" "$($App.ClientIdVariable), an environment variable"
     , $problems
 }
 
@@ -146,12 +171,14 @@ function Get-RemoteVersion {
 # Resolve the repository and key list before calling anything.
 $configFile = $ConfigPath ? [IO.Path]::GetFullPath($ConfigPath, $PWD.Path) : (Join-Path $PWD.Path '.github' 'release-keys.json')
 $keys = @()
+$apps = @()
 if (Test-Path -LiteralPath $configFile -PathType Leaf) {
     # A release never creates a key, so no backup folder is needed to read the list.
     $list = Read-KeyList $configFile 'SKIP'
     if ($Repository -and $list.Repository -ne $Repository) { throw "$configFile lists the keys of $($list.Repository), not $Repository." }
     $Repository = $list.Repository
     $keys = @($list.Keys)
+    $apps = @($list.Apps)
 }
 elseif ($ConfigPath -or $InitializeKeys) {
     throw "No key list at $configFile."
@@ -163,8 +190,11 @@ elseif (-not $Repository) {
 gh auth status *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Run gh auth login first.' }
 
-if ($InitializeKeys -and $PSCmdlet.ShouldProcess($configFile, 'Initialize-ReleaseKey.ps1')) {
+if ($InitializeKeys -and $keys -and $PSCmdlet.ShouldProcess($configFile, 'Initialize-ReleaseKey.ps1')) {
     & (Join-Path $PSScriptRoot 'Initialize-ReleaseKey.ps1') -ConfigPath $configFile | Out-Host
+}
+if ($InitializeKeys -and $apps -and $PSCmdlet.ShouldProcess($configFile, 'Initialize-ReleaseApp.ps1')) {
+    & (Join-Path $PSScriptRoot 'Initialize-ReleaseApp.ps1') -ConfigPath $configFile | Out-Host
 }
 
 $workflowText = $null
@@ -177,8 +207,10 @@ if ($Workflow -match '\.ya?ml$') {
 
 $problems = @()
 foreach ($key in $keys) { $problems += Test-ReleaseKey $key $workflowText }
+foreach ($app in $apps) { $problems += Test-ReleaseApp $app $workflowText }
 if ($problems) {
-    throw "Release keys are not in place:`n  $($problems -join "`n  ")`nRun Initialize-ReleaseKey.ps1, or re-run with -InitializeKeys."
+    $scripts = @(($keys ? 'Initialize-ReleaseKey.ps1' : $null), ($apps ? 'Initialize-ReleaseApp.ps1' : $null)) | Where-Object { $_ }
+    throw "Release keys are not in place:`n  $($problems -join "`n  ")`nRun $($scripts -join ' and '), or re-run with -InitializeKeys."
 }
 
 $remote = Get-RemoteVersion
