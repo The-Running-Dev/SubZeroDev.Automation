@@ -77,6 +77,7 @@ $workspace = $false
 $results = [Collections.Generic.List[object]]::new()
 $errors = [Collections.Generic.List[string]]::new()
 $started = Get-Date
+$runner = Get-RunnerSource $PSScriptRoot
 $sources = [ordered]@{}
 $phase = 'Staging'
 $failureKind = $null
@@ -183,7 +184,7 @@ try {
                 Checkpoint = $Checkpoint; Started = $started.ToUniversalTime().ToString('o')
                 Finished = [datetime]::UtcNow.ToString('o'); HostPowerShell = "$($PSVersionTable.PSVersion)"
                 Guest = Get-Variable guestInfo -ValueOnly -ErrorAction SilentlyContinue
-                FailureKind = $failureKind
+                Runner = $runner; FailureKind = $failureKind
                 InputSha256 = $sources; Steps = @($results.ToArray()); Errors = @($errors.ToArray())
                 Status = if ($errors.Count -eq 0 -and $results.Count -eq $scenario.Steps.Count) { 'Passed' } else { 'Failed' }
             }

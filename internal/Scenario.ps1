@@ -181,3 +181,23 @@ function Write-EvidenceArchive([string]$directory, [string]$destination, [string
         if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
     }
 }
+
+# Names the runner commit for run.json: from git in a checkout, from the commit that
+# git archive writes into runner-commit.txt in an archive, and null when neither says.
+function Get-RunnerSource([string]$root) {
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($git -and (Test-Path -LiteralPath (Join-Path $root '.git'))) {
+        $commit = & $git.Source -C $root rev-parse --verify HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and "$commit" -match '^[0-9a-f]{40}$') {
+            $changes = & $git.Source -C $root status --porcelain --untracked-files=no 2>$null
+            $modified = if ($LASTEXITCODE -eq 0) { [bool]$changes } else { $null }
+            return [ordered]@{ Commit = "$commit"; Source = 'Git'; Modified = $modified }
+        }
+    }
+    $stamp = Join-Path $root 'internal/runner-commit.txt'
+    if (Test-Path -LiteralPath $stamp -PathType Leaf) {
+        $commit = (Get-Content -LiteralPath $stamp -Raw).Trim()
+        if ($commit -match '^[0-9a-f]{40}$') { return [ordered]@{ Commit = $commit; Source = 'Archive'; Modified = $null } }
+    }
+    [ordered]@{ Commit = $null; Source = 'Unknown'; Modified = $null }
+}

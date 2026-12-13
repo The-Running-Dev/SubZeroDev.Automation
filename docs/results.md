@@ -8,7 +8,7 @@ After the runner acquires the VM lock and creates the run directory, it stages t
 
 | Path under `-ResultsDirectory` | Contents |
 |---|---|
-| `<run-id>/run.json` | Overall status, failure phase, VM and checkpoint, host and guest versions, input SHA-256 hashes, step results, and errors |
+| `<run-id>/run.json` | Overall status, failure phase, VM and checkpoint, runner commit, host and guest versions, input SHA-256 hashes, step results, and errors |
 | `<run-id>/host-scripts.json` | SHA-256 hashes of the host entry point and runner scripts |
 | `<run-id>/guest-evidence/<account>/<step-id>/` | When available, `result.json`, `worker.log`, `msi.log`, `wizard.json`, and files written by hooks |
 | `<run-id>/host-evidence/<step-id>/` | Host-captured prompt screenshots and any failure screenshot |
@@ -16,6 +16,16 @@ After the runner acquires the VM lock and creates the run directory, it stages t
 | `<run-id>.zip` | Manifest and collected evidence. Inputs stay in the local run directory |
 
 A run passes only when every configured step passes and the expected evidence is collected. Run failures are reported as terminating errors. A failed run can still produce a ZIP with partial evidence. In CI, publish results even when the runner command fails.
+
+`Runner` names the commit of this repository that ran the scenario. `Source` says how it was found:
+
+| `Source` | Meaning |
+|---|---|
+| `Git` | The runner ran from a git checkout. `Modified` is `true` when tracked files differed from that commit; untracked files are not counted |
+| `Archive` | The runner ran from a `git archive` of the repository, which writes the commit into `internal/runner-commit.txt`. `Modified` is `null` because an archive cannot show later edits |
+| `Unknown` | Neither applies: for example, a plain copy of the files, or a checkout that git refuses to read for the current account. `Commit` is `null` |
+
+To stage the runner on another host, copy a `git archive` of a commit rather than the working folder, so `run.json` can name that commit. The SHA-256 of every staged package and script is under `InputSha256`.
 
 Use `FailureKind` to start at the failing phase. `Fixture` covers restored guest and desktop preparation, `Staging` covers copying and verifying inputs, `Execution` covers interactive actions and assertions, and `Evidence` covers collection and packaging. Step results distinguish `Infrastructure`, `PromptMismatch`, `Assertion` and other `GuestFailure` cases. For a failed state assertion, the guest result includes its target, expected value, and observed value.
 
