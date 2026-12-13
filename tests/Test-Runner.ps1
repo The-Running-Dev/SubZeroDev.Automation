@@ -321,6 +321,34 @@ try {
         }
     }
 
+    # run.json names the runner commit from a checkout, from a git archive, or as Unknown.
+    $repo = New-Item -ItemType Directory -Path (Join-Path $scratch 'runner-repo')
+    $null = New-Item -ItemType Directory -Path (Join-Path $repo.FullName 'internal')
+    Copy-Item -LiteralPath (Join-Path $root '.gitattributes') -Destination $repo.FullName
+    Copy-Item -LiteralPath (Join-Path $root 'internal/runner-commit.txt') -Destination (Join-Path $repo.FullName 'internal')
+    Set-Content -LiteralPath (Join-Path $repo.FullName 'tracked.txt') -Value 'one'
+    $gitConfig = @('-C', $repo.FullName, '-c', 'user.name=Runner Check', '-c', 'user.email=runner-check@example.invalid', '-c', 'commit.gpgsign=false')
+    & git -C $repo.FullName init --quiet 2>$null
+    & git @gitConfig add --all 2>$null
+    & git @gitConfig commit --quiet -m 'Runner check' 2>$null
+    Assert ($LASTEXITCODE -eq 0) 'The runner source check could not make a commit.'
+    $head = (& git -C $repo.FullName rev-parse HEAD).Trim()
+    $checkout = Get-RunnerSource $repo.FullName
+    Assert ($checkout.Commit -eq $head -and $checkout.Source -eq 'Git' -and $checkout.Modified -eq $false) "A clean checkout was misreported: $($checkout | ConvertTo-Json -Compress)"
+    Set-Content -LiteralPath (Join-Path $repo.FullName 'tracked.txt') -Value 'two'
+    Assert ((Get-RunnerSource $repo.FullName).Modified -eq $true) 'A checkout with changed tracked files was not marked Modified.'
+    $archiveZip = Join-Path $scratch 'runner-archive.zip'
+    & git -C $repo.FullName archive --format=zip --output $archiveZip HEAD
+    Assert ($LASTEXITCODE -eq 0) 'git archive failed.'
+    $archived = Join-Path $scratch 'runner-archive'
+    Expand-Archive -LiteralPath $archiveZip -DestinationPath $archived
+    $fromArchive = Get-RunnerSource $archived
+    Assert ($fromArchive.Commit -eq $head -and $fromArchive.Source -eq 'Archive' -and $null -eq $fromArchive.Modified) "An archive was misreported: $($fromArchive | ConvertTo-Json -Compress)"
+    $copied = New-Item -ItemType Directory -Path (Join-Path $scratch 'runner-copy')
+    Copy-Item -LiteralPath (Join-Path $repo.FullName 'internal') -Destination $copied.FullName -Recurse
+    $fromCopy = Get-RunnerSource $copied.FullName
+    Assert ($null -eq $fromCopy.Commit -and $fromCopy.Source -eq 'Unknown') "A plain copy was misreported: $($fromCopy | ConvertTo-Json -Compress)"
+
     $nested = New-Item -ItemType Directory -Path (Join-Path $scratch 'evidence')
     Set-Content -LiteralPath (Join-Path $nested.FullName 'result.txt') -Value 'check'
     $zipPath = Join-Path $scratch 'evidence.zip'
@@ -336,4 +364,4 @@ try {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }
-Write-Host 'Scenario validation, prompt handling, native failure handling and archive checks passed.'
+Write-Host 'Scenario validation, prompt handling, native failure handling, runner source and archive checks passed.'
