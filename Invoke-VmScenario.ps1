@@ -133,11 +133,11 @@ try {
         Write-Host "[$($step.Id)] $($step.Account) / $($step.Integrity)"
         $account = $accounts.($step.Account)
         $phase = 'Fixture'
-        $desktop = Get-GuestDesktop $session $account.Sid
+        $desktop = if (-not $step.FreshSignIn) { Get-GuestDesktop $session $account.Sid $step.ShellProcess }
         if (-not $desktop) {
             $credential = if ($step.Account -eq 'Administrator') { $AdminCredential } else { $StandardCredential }
-            $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $credential $account.Sid
-            $desktop = Get-GuestDesktop $session $account.Sid
+            $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $credential $account.Sid $step.ShellProcess
+            $desktop = Get-GuestDesktop $session $account.Sid $step.ShellProcess
         }
         $phase = 'Execution'
         $result = Invoke-ScenarioStep $session $vm.Id $guestRoot $directory $step $account $accounts.Administrator $desktop $AdminCredential $scenario.Variables

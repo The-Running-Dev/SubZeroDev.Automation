@@ -94,9 +94,9 @@ function Confirm-GuestInputs($session, [string]$root, $hashes) {
     }
 }
 
-function Get-GuestDesktop($session, [string]$sid) {
-    Invoke-Command -Session $session -ArgumentList $sid -ScriptBlock {
-        param($sid)
+function Get-GuestDesktop($session, [string]$sid, [string]$shellProcess = 'explorer.exe') {
+    Invoke-Command -Session $session -ArgumentList $sid,$shellProcess -ScriptBlock {
+        param($sid,$shellProcess)
         if (-not ('AutomationConsole' -as [type])) {
             Add-Type @'
 using System.Runtime.InteropServices;
@@ -107,7 +107,7 @@ public static class AutomationConsole {
         }
         $console = [AutomationConsole]::WTSGetActiveConsoleSessionId()
         if ($console -eq [uint32]::MaxValue) { return }
-        $shells = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId>0")
+        $shells = @(Get-CimInstance Win32_Process -Filter "Name='$shellProcess' AND SessionId>0")
         # A fixture uses the Hyper-V console, with one active desktop. An RDP
         # session or fast user switching can otherwise send input to the wrong desktop.
         $windows = @($shells.SessionId | Sort-Object -Unique)
@@ -135,7 +135,7 @@ function Clear-GuestAutoLogon($session) {
     }
 }
 
-function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid) {
+function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe') {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $previousBoot = Invoke-Command -Session $session -ScriptBlock {
             (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
@@ -176,7 +176,7 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
                     if ($state.Boot -ne $previousBoot) {
                         if ($observedBoot -and $observedBoot -ne $state.Boot) { break }
                         $observedBoot = $state.Boot
-                        if (-not $state.Oobe -and (Get-GuestDesktop $session $sid)) {
+                        if (-not $state.Oobe -and (Get-GuestDesktop $session $sid $shellProcess)) {
                             if (-not $quiet) { $quiet = [Diagnostics.Stopwatch]::StartNew() }
                             if ($quiet.Elapsed.TotalSeconds -ge 45) {
                                 Clear-GuestAutoLogon $session

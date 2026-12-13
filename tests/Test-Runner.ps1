@@ -164,6 +164,27 @@ try {
     $fault = try { Read-Scenario $badPath; $null } catch { $_.Exception.Message }
     Assert ("$fault" -like '*Credential as its first prompt answer*') 'An elevated standard step without a credentials prompt was accepted.'
 
+    Assert (-not $fromJson.Steps[0].FreshSignIn -and $fromJson.Steps[0].ShellProcess -eq 'explorer.exe') 'Sign-in defaults were not applied.'
+    $example.Steps[0].FreshSignIn = $true
+    $example.Steps[0].ShellProcess = 'My.Shell.exe'
+    $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+    $custom = Read-Scenario $jsonPath
+    Assert ($custom.Steps[0].FreshSignIn -and $custom.Steps[0].ShellProcess -eq 'My.Shell.exe') 'Sign-in options were not loaded.'
+    foreach ($case in @{ FreshSignIn = 'yes' }, @{ ShellProcess = "a.exe' OR Name LIKE '%" }) {
+        $example.Steps[0].FreshSignIn = $case['FreshSignIn'] ?? $true
+        $example.Steps[0].ShellProcess = $case['ShellProcess'] ?? 'My.Shell.exe'
+        $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+        $fault = try { Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
+        Assert ("$fault" -like "*$($case.Keys) in*") "An invalid $($case.Keys) was accepted."
+    }
+
+    & {
+        function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) & $ScriptBlock @ArgumentList }
+        function Get-CimInstance { param($ClassName, $Filter) $script:shellFilter = $Filter; [pscustomobject]@{ SessionId = -1 } }
+        $null = Get-GuestDesktop 'test' 'S-1-5-21-1' 'My.Shell.exe'
+        Assert ($script:shellFilter -like "Name='My.Shell.exe'*") 'The desktop check did not look for the named shell.'
+    }
+
     & {
         # A timed-out installer keeps msi.log open for writing; the rest of the step's evidence must still be copied.
         function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) & $ScriptBlock @ArgumentList }
