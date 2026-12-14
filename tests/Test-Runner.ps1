@@ -432,6 +432,11 @@ try {
     }
     $StartSearchSettleSeconds = 0
     $StartSearchRetrySeconds = 0
+    function Save-GuestStepDiagnostics {
+        param($session,$output,$account,$desktop,$seconds,$path)
+        $script:diagnosed.Add($path)
+        if ($script:testMode -eq 'stalled-broken') { throw 'The session is broken.' }
+    }
     function Get-GuestStepState {
         $script:poll++
         $prompt = switch ($script:testMode) {
@@ -441,7 +446,7 @@ try {
         }
         $searching = $script:testMode -like 'search-*'
         $searchOpen = $script:typed -gt $script:escapes
-        $stalled = $script:testMode -eq 'stalled'
+        $stalled = $script:testMode -like 'stalled*'
         [pscustomobject]@{
             Done = -not $prompt -and -not $stalled -and $script:testMode -ne 'wizard-failed' -and (-not $searching -or $script:entered)
             State = if ($stalled) { 'Queued' } else { 'Ready' }
@@ -455,11 +460,12 @@ try {
         Id = 'test'; Script = $null; Account = 'Administrator'; Integrity = 'Limited'; WizardButtons = @()
         LaunchSearch = $null; TimeoutSeconds = 5; PromptWaitSeconds = 0; PromptAnswers = @('Yes')
     }
-    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','passed') {
+    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','stalled-broken','passed') {
         $script:testMode = $case
         $script:poll = 0
         $script:opens = 0; $script:escapes = 0; $script:typed = 0; $script:entered = $false
         $script:sent = [Collections.Generic.List[string]]::new()
+        $script:diagnosed = [Collections.Generic.List[string]]::new()
         $script:guestStatus = if ($case -eq 'msi-failed') { 'Failed' } else { 'Passed' }
         $script:taskExit = if ($case -eq 'msi-failed') { 1 } else { 0 }
         $step.PromptAnswers = @(if ($case -in 'missing','extra') { 'Yes' })
@@ -481,6 +487,10 @@ try {
         # A Start search that finds nothing is closed and repeated, never launched with Enter.
         if ($case -eq 'search-retry') { Assert ($script:opens -eq 2 -and $script:escapes -eq 1 -and $script:entered) "An empty Start search was not retried: $($result.Error)" }
         # A task that never started its step script must say so, not just that it timed out.
+        # Only a step that timed out collects guest diagnostics, and failing to collect them keeps the timeout as its error.
+        Assert ($script:diagnosed.Count -eq [int]($case -like 'stalled*')) "Guest diagnostics were collected $($script:diagnosed.Count) times for the $case step."
+        if ($case -eq 'stalled-broken') { Assert ($result.DiagnosticsError -eq 'The session is broken.' -and $result.Error -like 'The interactive step timed out.*') "A diagnostics failure was misreported: $($result.Error)" }
+        if ($case -like 'stalled*') { Assert ($script:diagnosed[0] -like '*timeout.json') 'Guest diagnostics were not saved as host evidence.' }
         if ($case -eq 'stalled') {
             Assert ($result.Error -eq 'The interactive step timed out. Task state: Queued; last result: 0x41303; step script started: no.') "A stalled task was misreported: $($result.Error)"
         }
