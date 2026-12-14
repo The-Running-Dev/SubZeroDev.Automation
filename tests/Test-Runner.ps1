@@ -113,6 +113,51 @@ try {
         }
     }
 
+    if ($IsWindows) {
+        # Steps must not wait on Windows Terminal registering after a sign-in: each task account gets the classic console host.
+        & {
+            function Invoke-Command { param($Session, $ArgumentList, $ScriptBlock) & $ScriptBlock @ArgumentList }
+            function New-ScheduledTaskAction {}
+            function New-ScheduledTaskPrincipal {}
+            function New-ScheduledTaskSettingsSet {}
+            function Register-ScheduledTask { $script:registered = $true }
+            function Start-ScheduledTask {}
+            function Test-Path { param($LiteralPath) $LiteralPath -like "*\$script:signedIn" }
+            function Get-CimInstance { param($ClassName, $Filter) if ($script:profiles) { [pscustomobject]@{ LocalPath = 'C:\Users\Other' } } }
+            function reg.exe {
+                $script:reg.Add($args -join ' ')
+                $global:LASTEXITCODE = if ($args[0] -eq $script:failVerb) { 1 } else { 0 }
+            }
+            $sidOf = { param($name) ([Security.Principal.NTAccount]"$env:COMPUTERNAME\$name").Translate([Security.Principal.SecurityIdentifier]).Value }
+            $signedInSid = & $sidOf 'Administrator'
+            $otherSid = & $sidOf 'Guest'
+            $conhost = '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}'
+            $cases = @(
+                @{ Name = 'both'; Profiles = $true; Fail = $null; Fault = $null; Calls = @(
+                    "add HKU\$signedInSid\Console\%%Startup /v DelegationConsole /t REG_SZ /d $conhost /f"
+                    "add HKU\$signedInSid\Console\%%Startup /v DelegationTerminal /t REG_SZ /d $conhost /f"
+                    "load HKU\SZA-$otherSid C:\Users\Other\NTUSER.DAT"
+                    "add HKU\SZA-$otherSid\Console\%%Startup /v DelegationConsole /t REG_SZ /d $conhost /f"
+                    "add HKU\SZA-$otherSid\Console\%%Startup /v DelegationTerminal /t REG_SZ /d $conhost /f"
+                    "unload HKU\SZA-$otherSid") }
+                @{ Name = 'no profile'; Profiles = $false; Fail = $null; Fault = $null; Calls = @(
+                    "add HKU\$signedInSid\Console\%%Startup /v DelegationConsole /t REG_SZ /d $conhost /f"
+                    "add HKU\$signedInSid\Console\%%Startup /v DelegationTerminal /t REG_SZ /d $conhost /f") }
+                @{ Name = 'add fails'; Profiles = $true; Fail = 'add'; Fault = '*console host of Administrator could not be set*'; Calls = @(
+                    "add HKU\$signedInSid\Console\%%Startup /v DelegationConsole /t REG_SZ /d $conhost /f") }
+                @{ Name = 'unload fails'; Profiles = $true; Fail = 'unload'; Fault = '*registry of Guest could not be unloaded*'; Calls = $null }
+            )
+            foreach ($case in $cases) {
+                $script:reg = [Collections.Generic.List[string]]::new()
+                $script:signedIn = $signedInSid; $script:profiles = $case.Profiles; $script:failVerb = $case.Fail; $script:registered = $false
+                $fault = try { Start-GuestTask 's' 'task' 'Administrator' 'Limited' 'exit 0' 60 @('Guest'); $null } catch { $_.Exception.Message }
+                if ($case.Fault) { Assert ("$fault" -like $case.Fault -and -not $script:registered) "The $($case.Name) console host case was not refused: $fault" }
+                else { Assert (-not $fault -and $script:registered) "The $($case.Name) console host case failed: $fault" }
+                if ($case.Calls) { Assert (($script:reg -join '|') -eq ($case.Calls -join '|')) "The $($case.Name) console host case ran: $($script:reg -join '|')" }
+            }
+        }
+    }
+
     $entryPoint = Join-Path $root 'Invoke-VmScenario.ps1'
     $valid = & $entryPoint -ScenarioPath (Join-Path $root 'examples/smoke.psd1') -ValidateOnly
     Assert ($valid.StepIds.Count -eq 2) 'The public validation command did not return both smoke steps.'
@@ -396,9 +441,11 @@ try {
         }
         $searching = $script:testMode -like 'search-*'
         $searchOpen = $script:typed -gt $script:escapes
+        $stalled = $script:testMode -eq 'stalled'
         [pscustomobject]@{
-            Done = -not $prompt -and $script:testMode -ne 'wizard-failed' -and (-not $searching -or $script:entered)
-            Code = $script:taskExit; Prompts = @($prompt | Where-Object { $_ }); Ready = $true
+            Done = -not $prompt -and -not $stalled -and $script:testMode -ne 'wizard-failed' -and (-not $searching -or $script:entered)
+            State = if ($stalled) { 'Queued' } else { 'Ready' }
+            Code = if ($stalled) { 267011 } else { $script:taskExit }; Prompts = @($prompt | Where-Object { $_ }); Ready = -not $stalled
             StartMenuReady = $script:opens -gt $script:escapes; SearchReady = $searchOpen
             SearchEmpty = $searchOpen -and ($script:testMode -eq 'search-empty' -or ($script:testMode -eq 'search-retry' -and $script:opens -eq 1))
         }
@@ -408,7 +455,7 @@ try {
         Id = 'test'; Script = $null; Account = 'Administrator'; Integrity = 'Limited'; WizardButtons = @()
         LaunchSearch = $null; TimeoutSeconds = 5; PromptWaitSeconds = 0; PromptAnswers = @('Yes')
     }
-    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','passed') {
+    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','passed') {
         $script:testMode = $case
         $script:poll = 0
         $script:opens = 0; $script:escapes = 0; $script:typed = 0; $script:entered = $false
@@ -433,6 +480,10 @@ try {
         if ($case -eq 'wizard-failed') { Assert ($result.Error -like '*MSI wizard control task failed. Unsupported Pattern*') "Wizard failure was misreported: $($result.Error)" }
         # A Start search that finds nothing is closed and repeated, never launched with Enter.
         if ($case -eq 'search-retry') { Assert ($script:opens -eq 2 -and $script:escapes -eq 1 -and $script:entered) "An empty Start search was not retried: $($result.Error)" }
+        # A task that never started its step script must say so, not just that it timed out.
+        if ($case -eq 'stalled') {
+            Assert ($result.Error -eq 'The interactive step timed out. Task state: Queued; last result: 0x41303; step script started: no.') "A stalled task was misreported: $($result.Error)"
+        }
         if ($case -eq 'search-empty') {
             Assert ($result.Error -like "*Start search found no result for 'Test App' after 5 attempts*" -and -not $script:entered) "An empty Start search was misreported: $($result.Error)"
         }

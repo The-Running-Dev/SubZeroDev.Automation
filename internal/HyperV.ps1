@@ -234,11 +234,39 @@ function Copy-GuestEvidence($session, [string]$root, [string]$account, [string]$
     $skipped
 }
 
-function Start-GuestTask($session, [string]$name, [string]$account, [string]$level, [string]$command, [int]$limit) {
+function Start-GuestTask($session, [string]$name, [string]$account, [string]$level, [string]$command, [int]$limit, [string[]]$elevatedAccount = @()) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    Invoke-Command -Session $session -ArgumentList $name,$account,$level,$encoded,$limit -ScriptBlock {
-        param($name,$account,$level,$encoded,$limit)
+    Invoke-Command -Session $session -ArgumentList $name,$account,$level,$encoded,$limit,$elevatedAccount -ScriptBlock {
+        param($name,$account,$level,$encoded,$limit,$elevatedAccount)
         $ErrorActionPreference = 'Stop'
+        # Windows Terminal is the default console host, and right after a sign-in it can still be registering for the user.
+        # A task started then never gets its console, so the step script never runs; the classic console host has no such wait.
+        $conhost = '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}'
+        foreach ($user in @($account) + @($elevatedAccount)) {
+            $sid = ([Security.Principal.NTAccount]"$env:COMPUTERNAME\$user").Translate([Security.Principal.SecurityIdentifier]).Value
+            $hive = "HKU\$sid"
+            $loaded = $false
+            if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")) {
+                $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'"
+                # An account that has never signed in gets the setting from its first sign-in's own profile copy.
+                if (-not $userProfile) { continue }
+                $hive = "HKU\SZA-$sid"
+                $null = & reg.exe load $hive "$($userProfile.LocalPath)\NTUSER.DAT" 2>&1
+                if ($LASTEXITCODE) { throw "The registry of $user could not be loaded to set its console host." }
+                $loaded = $true
+            }
+            try {
+                foreach ($value in 'DelegationConsole','DelegationTerminal') {
+                    $null = & reg.exe add "$hive\Console\%%Startup" /v $value /t REG_SZ /d $conhost /f 2>&1
+                    if ($LASTEXITCODE) { throw "The console host of $user could not be set." }
+                }
+            } finally {
+                if ($loaded) {
+                    $null = & reg.exe unload $hive 2>&1
+                    if ($LASTEXITCODE) { throw "The registry of $user could not be unloaded after setting its console host." }
+                }
+            }
+        }
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encoded"
         $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$account" -LogonType Interactive -RunLevel $level
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $limit) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -277,7 +305,7 @@ function Get-GuestStepState($session, [string]$task, [int]$desktop, [string]$out
         })
         [pscustomobject]@{
             Done = $t.State -notin 'Running','Queued' -and $info.LastTaskResult -notin 267009,267011
-            Code = $info.LastTaskResult; Prompts = $prompts; Ready = Test-Path -LiteralPath "$output\ready"
+            State = "$($t.State)"; Code = $info.LastTaskResult; Prompts = $prompts; Ready = Test-Path -LiteralPath "$output\ready"
             StartMenuReady = Test-Path -LiteralPath "$output\start-open"
             SearchReady = Test-Path -LiteralPath "$output\search-open"
             SearchEmpty = Test-Path -LiteralPath "$output\search-empty"
@@ -435,9 +463,11 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
     $virtual = Get-VirtualComputer $id
     $command = "& '$root\input\guest\Invoke-VmStep.ps1' -Root '$root' -StepId '$($step.Id)' -OutputPath '$output'; " + 'exit $LASTEXITCODE'
     $level = 'Limited'
+    $elevatedAccount = @()
     if ($step.Integrity -eq 'Elevated') {
         if ($step.Account -eq 'Administrator') { $level = 'Highest' }
         else {
+            $elevatedAccount = @($administrator.Name)
             $inner = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
             $command = '$p = Start-Process powershell.exe -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <payload>" -WindowStyle Hidden -Verb RunAs -PassThru -ErrorAction Stop; $p.WaitForExit(); exit $p.ExitCode'
             $command = $command.Replace('<payload>',$inner)
@@ -456,7 +486,8 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             $watchCommand = "& '$root\input\guest\Watch-StartMenu.ps1' -OutputPath '$output' -Desktop $desktop -TimeoutSeconds $($step.TimeoutSeconds) -StepData '$root\input\$($step.Id).json'"
             Start-GuestTask $session "$name-start" $account.Name Limited $watchCommand ($step.TimeoutSeconds + 15)
         }
-        Start-GuestTask $session $name $account.Name $level $command ($step.TimeoutSeconds + 15)
+        Start-GuestTask $session $name $account.Name $level $command ($step.TimeoutSeconds + 15) $elevatedAccount
+        $state = $null
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $completed = $null
         $launched = -not $step.LaunchSearch
@@ -537,7 +568,11 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
         }
         if (-not $settled) {
             if (-not $launched) { throw "Start-menu launch timed out in the '$launchPhase' phase." }
-            throw 'The interactive step timed out.'
+            $detail = if ($state) {
+                $started = if ($state.Ready) { 'yes' } else { 'no' }
+                " Task state: $($state.State); last result: 0x$('{0:X}' -f [uint32]$state.Code); step script started: $started."
+            }
+            throw "The interactive step timed out.$detail"
         }
         if (-not $launched) { throw 'The task ended before its Start search ran.' }
         if ($prompts.Count -ne $step.PromptAnswers.Count) {
