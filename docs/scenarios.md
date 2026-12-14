@@ -22,17 +22,20 @@ An unknown top-level field is an error. Field names are case-sensitive.
 |---|---|---|
 | `Id` | Required | Unique step ID with up to 40 letters, digits, underscores or hyphens. Used in evidence paths |
 | `Account` | Required | `Administrator` or `Standard` guest account |
-| `Action` | Required | `InstallMsi`, `UninstallMsi`, `RunPackage`, `AssertMsi`, `AssertState`, or `Script` |
+| `Action` | Required | `InstallMsi`, `UninstallMsi`, `RunPackage`, `ApplyUpdate`, `AssertMsi`, `AssertState`, or `Script` |
 | `Integrity` | `Limited` | `Limited` or `Elevated`. For a standard-user elevated step, list `Credential` as the first expected prompt. The guest worker checks the resulting administrator SID and elevated token |
-| `Package` | Required for `InstallMsi` and `RunPackage` | A key from `Packages`. Can also supply the product code source for `UninstallMsi` or `AssertMsi` |
-| `Arguments` | Unset | A Windows command-line string for MSI or EXE execution. Supply installer switches and quote values containing spaces |
-| `ExpectedExitCodes` | `[0]` | Allowed signed 32-bit process exit codes for install, uninstall, or EXE execution. Other codes fail the step |
+| `Package` | Required for `InstallMsi`, `RunPackage` and `ApplyUpdate` | A key from `Packages`. `ApplyUpdate` needs a Velopack full `.nupkg`. Can also supply the product code source for `UninstallMsi` or `AssertMsi` |
+| `Arguments` | Unset | A Windows command-line string for MSI or EXE execution. Supply installer switches and quote values containing spaces. Not allowed for `ApplyUpdate` |
+| `ExpectedExitCodes` | `[0]` | Allowed signed 32-bit process exit codes for install, uninstall, EXE execution, or `Update.exe` in `ApplyUpdate`. Other codes fail the step |
 | `PromptAnswers` | `[]` | Ordered list of expected UAC responses. Values are `Yes`, `No`, `Cancel` and `Credential`. Extra or missing prompts fail the step |
 | `TimeoutSeconds` | `300` | Step timeout, from 1 to 7,200 seconds |
 | `PromptWaitSeconds` | `15` | Time to allow for missing expected prompts after the task finishes, from 0 to 120 seconds, within the step timeout |
 | `ProductCode` | Required for `UninstallMsi` or `AssertMsi` when `Package` is omitted | Braced MSI product GUID. Supply either this field or `Package` for these actions |
 | `Context` | Required for `AssertMsi` | Expected registration context, `User`, `Machine`, or `Absent`. The query checks the executing user's and machine's MSI contexts |
 | `InstallPath` | Unset | Optional path check for `AssertMsi`. Expands guest environment variables. Expects the path to be absent when `Context` is `Absent` |
+| `InstallRoot` | Required for `ApplyUpdate` | Absolute guest path of the Velopack install root, the directory holding `Update.exe` and `current`. It may start with an environment variable, such as `%LOCALAPPDATA%\Vendor.MyApp`, expanded for the step's account |
+| `ExpectedVersion` | Required for `ApplyUpdate` | Semantic version that the package holds and that `current\sq.version` must report after the update. Validation reads the package and refuses a mismatch |
+| `PreservedFiles` | `[]` | `ApplyUpdate` only. Absolute guest paths of user data that must exist before the update and keep the same SHA-256 hash after it |
 | `Script` | Required for `Script` action; optional otherwise | Relative path to an app-owned `.ps1` hook. When paired with a built-in action, the hook runs after that action's checks |
 | `LaunchSearch` | Unset | Printable ASCII Start-menu search string, up to 100 characters. Pair it with a hook that waits for the application window. When English Windows shows "No results found" for the string, the runner closes the search and tries again up to five times, about 15 seconds apart |
 | `WizardButtons` | `[]` | Ordered MSI button labels, with access-key ampersands omitted. Supported for MSI install and uninstall steps running directly under the selected account. The driver requires one enabled match for each label. A label that names a radio option, such as `Install just for you`, selects that option and stays on the page, so follow it with the button that leaves the page |
@@ -48,6 +51,7 @@ An unknown top-level field is an error. Field names are case-sensitive.
 | `InstallMsi` | Runs `msiexec /i` for the MSI in `Package` and captures a verbose log |
 | `UninstallMsi` | Runs `msiexec /x` for the product identified by `ProductCode` or the MSI in `Package` and captures a verbose log |
 | `RunPackage` | Runs the EXE in `Package` and waits for that process to exit. If a bootstrapper starts another process, use a hook to verify that installation actually completed |
+| `ApplyUpdate` | Upgrades an installed Velopack app to the `.nupkg` in `Package` with `Update.exe --silent apply --norestart --package`, and keeps `velopack.log` as evidence. Before it runs, the package id must match the installed id, its version must equal `ExpectedVersion`, the installed version must differ, and every preserved file must exist. Afterwards the installed version must equal `ExpectedVersion` and every preserved file must be unchanged |
 | `AssertMsi` | Checks registered installation context, and checks guest path presence when `InstallPath` is set |
 | `AssertState` | Checks files, versions, registry values, services, and processes in the selected guest account |
 | `Script` | Runs the specified hook and uses a thrown error as a failed assertion |
@@ -118,6 +122,42 @@ For example, the following step waits up to 20 seconds for a service and checks 
 
 The command-line properties and installed path in this example depend on the app's MSI. Use the actual path and scope switches your installer supports.
 
+## Example Upgrade
+
+Install the previous release, apply the candidate's full package, and check that the update kept the app's data. Build both releases with the shared release scripts, then stage the previous `Setup.exe` and the candidate's `-full.nupkg`.
+
+```json
+{
+  "SchemaVersion": 1,
+  "Name": "Upgrade from the previous release",
+  "Packages": {
+    "previous": "artifacts/previous/MyApp-1.4.0-win-stable-Setup.exe",
+    "candidate": "artifacts/candidate/MyApp-1.5.0-win-stable-full.nupkg"
+  },
+  "Steps": [
+    { "Id": "install-previous", "Account": "Standard", "Action": "RunPackage", "Package": "previous", "Arguments": "--silent" },
+    { "Id": "seed", "Account": "Standard", "Action": "Script", "Script": "automation/seed-data.ps1" },
+    {
+      "Id": "upgrade",
+      "Account": "Standard",
+      "Action": "ApplyUpdate",
+      "Package": "candidate",
+      "InstallRoot": "%LOCALAPPDATA%\\MyApp",
+      "ExpectedVersion": "1.5.0",
+      "PreservedFiles": ["%APPDATA%\\Vendor\\MyApp\\settings.json"]
+    },
+    {
+      "Id": "upgraded",
+      "Account": "Standard",
+      "Action": "AssertState",
+      "Assertions": [{ "Type": "File", "Path": "%LOCALAPPDATA%\\MyApp\\current\\MyApp.exe", "State": "Present" }]
+    }
+  ]
+}
+```
+
+`ApplyUpdate` applies the package directly, the way Velopack applies an update that the app has downloaded. It does not exercise the app's own update check or feed, because release builds read only their published feed. Test the app's update client in its own repository.
+
 ## Write an App Hook
 
 Hooks run in Windows PowerShell 5.1 under the step's account and token. Accept `-Context`, throw on failed assertions, and return small JSON-compatible objects for observations. Write logs and screenshots to `$Context.OutputPath`. Let the guest worker handle the exit code and result file.
@@ -147,7 +187,7 @@ See [the desktop helpers](../guest/Desktop.ps1) for `Wait-AppWindow`, `Find-AppC
 | App | Keep in the app repository |
 |---|---|
 | Cleaner | Machine-wide and per-user MSI scenarios, expected prompt sequences, banner and cleanup assertions |
-| HallowMoon | Installer or portable bundle, a smoke launch check, and game-specific assertions |
+| HollowMoon | Installer or portable bundle, a smoke launch check, an upgrade from the previous release, and game-specific assertions |
 | FileManager | Baseline and candidate packages, clean-install and upgrade scenarios, and service recovery and persistence checks |
 
 Use the [included smoke scenario](../examples/windows-vm.json) to qualify a fixture before introducing app-specific steps.

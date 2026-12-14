@@ -158,6 +158,123 @@ try {
     $absent = Measure-GuestAssertion ([pscustomobject]@{ Type = 'File'; Path = "$marker.missing"; State = 'Present' }) 0
     Assert ($present.Passed -and -not $absent.Passed -and $absent.Actual -eq 'Absent') 'File assertion verdicts did not distinguish present and absent files.'
 
+    # ApplyUpdate takes a Velopack full package whose version matches ExpectedVersion, with absolute guest paths.
+    function New-TestNupkg([string]$Path, [string]$Id, [string]$Version) {
+        $zip = [IO.Compression.ZipFile]::Open($Path, 'Create')
+        try {
+            $writer = [IO.StreamWriter]::new($zip.CreateEntry("$Id.nuspec").Open())
+            try { $writer.Write("<?xml version=`"1.0`"?><package xmlns=`"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd`"><metadata><id>$Id</id><version>$Version</version></metadata></package>") }
+            finally { $writer.Dispose() }
+        } finally { $zip.Dispose() }
+    }
+    $updateDirectory = New-Item -ItemType Directory -Path (Join-Path $scratch 'apply-update')
+    New-TestNupkg (Join-Path $updateDirectory.FullName 'next.nupkg') 'Test.App' '1.2.0-preview.1'
+    Set-Content -LiteralPath (Join-Path $updateDirectory.FullName 'setup.exe') -Value 'not a real installer'
+    $updatePath = Join-Path $updateDirectory.FullName 'update.json'
+    function Write-UpdateScenario([hashtable]$Change, [string[]]$Remove = @()) {
+        $update = [ordered]@{
+            Id = 'update'; Account = 'Standard'; Action = 'ApplyUpdate'; Package = 'Next'
+            InstallRoot = '%LOCALAPPDATA%\Test.App'; ExpectedVersion = '1.2.0-preview.1'
+            PreservedFiles = @('%APPDATA%\Test.App\settings.json', 'C:\Data\journey.json')
+        }
+        foreach ($key in $Change.Keys) { $update[$key] = $Change[$key] }
+        foreach ($key in $Remove) { $update.Remove($key) }
+        [ordered]@{ SchemaVersion = 1; Name = 'update'; Packages = @{ Next = 'next.nupkg'; Setup = 'setup.exe' }; Steps = @($update) } |
+            ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $updatePath
+    }
+    Write-UpdateScenario @{}
+    $applied = (Read-Scenario $updatePath).Steps[0]
+    Assert ($applied.Package -eq 'Next\next.nupkg' -and $applied.InstallRoot -eq '%LOCALAPPDATA%\Test.App' -and
+        $applied.ExpectedVersion -eq '1.2.0-preview.1' -and $applied.PreservedFiles.Count -eq 2) 'A valid ApplyUpdate step was not loaded.'
+    $updateCases = @(
+        @{ Change = @{ ExpectedVersion = '1.2.0' }; Fault = '*expects 1.2.0, but its package holds 1.2.0-preview.1*' }
+        @{ Change = @{ ExpectedVersion = 'v1.2' }; Fault = '*must be a semantic version*' }
+        @{ Change = @{ Arguments = '--silent' }; Fault = '*cannot pass Arguments*' }
+        @{ Change = @{ InstallRoot = 'Test.App' }; Fault = '*InstallRoot in*absolute guest path*' }
+        @{ Change = @{ InstallRoot = 'C:\Test"App' }; Fault = '*InstallRoot in*absolute guest path*' }
+        @{ Change = @{ PreservedFiles = @('settings.json') }; Fault = '*PreservedFiles in*absolute guest paths*' }
+        @{ Change = @{ Package = 'Setup' }; Fault = '*requires a .nupkg input*' }
+        @{ Change = @{}; Remove = @('Package'); Fault = '*Missing or unknown package*' }
+        @{ Change = @{}; Remove = @('ExpectedVersion'); Fault = '*must be a semantic version*' }
+        @{ Change = @{ Action = 'RunPackage'; Package = 'Setup' }; Fault = '*require an ApplyUpdate step*' }
+    )
+    foreach ($case in $updateCases) {
+        Write-UpdateScenario $case.Change @($case['Remove'] ?? @())
+        $fault = try { Read-Scenario $updatePath; $null } catch { $_.Exception.Message }
+        Assert ("$fault" -like $case.Fault) "An invalid ApplyUpdate step was misreported: $fault"
+    }
+
+    if ($IsWindows) {
+        # The guest half runs in Windows PowerShell 5.1 against a fake install, with Update.exe replaced by a stub.
+        $applyRoot = (Join-Path $scratch 'apply-guest').Replace("'","''")
+        $applyCheck = {
+            $ErrorActionPreference = 'Stop'
+            Set-StrictMode -Version Latest
+            Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+            . (Join-Path $guestPath 'Velopack.ps1')
+            function Write-Version([string]$Root, [string]$Version) {
+                Set-Content -LiteralPath "$Root\current\sq.version" -Value "<?xml version=`"1.0`"?><package><metadata><id>Test.App</id><version>$Version</version></metadata></package>"
+            }
+            function New-Package([string]$Path, [string]$Id, [string]$Version) {
+                $zip = [IO.Compression.ZipFile]::Open($Path, 'Create')
+                try {
+                    $writer = [IO.StreamWriter]::new($zip.CreateEntry("$Id.nuspec").Open())
+                    try { $writer.Write("<?xml version=`"1.0`"?><package><metadata><id>$Id</id><version>$Version</version></metadata></package>") }
+                    finally { $writer.Dispose() }
+                } finally { $zip.Dispose() }
+            }
+            function Invoke-VelopackApply([string]$InstallRoot, [string]$Package, [string]$LogPath) {
+                $script:applies++
+                if ($script:mode -ne 'stale') { Write-Version $InstallRoot '1.1.0' }
+                if ($script:mode -eq 'changed') { Set-Content -LiteralPath $script:settings -Value 'reset' }
+                if ($script:mode -eq 'failed') { return 3 }
+                0
+            }
+            $cases = @(
+                @{ Mode = 'passed'; Id = 'Test.App'; Fault = $null; Failure = $null; Applies = 1 }
+                @{ Mode = 'changed'; Id = 'Test.App'; Fault = $null; Failure = "Preserved file*settings.json' changed*"; Applies = 1 }
+                @{ Mode = 'stale'; Id = 'Test.App'; Fault = $null; Failure = "Expected version 1.1.0 after the update, found '1.0.0'."; Applies = 1 }
+                @{ Mode = 'failed'; Id = 'Test.App'; Fault = $null; Failure = $null; Applies = 1; Exit = 3 }
+                @{ Mode = 'other'; Id = 'Other.App'; Fault = "*Package id 'Other.App' does not match the installed id 'Test.App'*"; Applies = 0 }
+                @{ Mode = 'missing'; Id = 'Test.App'; Fault = "*settings.json' is missing before the update*"; Applies = 0 }
+                @{ Mode = 'current'; Id = 'Test.App'; Fault = '*Version 1.1.0 is already installed*'; Applies = 0 }
+            )
+            foreach ($case in $cases) {
+                $root = Join-Path $applyRoot $case.Mode
+                $null = New-Item -ItemType Directory -Path "$root\install\current" -Force
+                Write-Version "$root\install" $(if ($case.Mode -eq 'current') { '1.1.0' } else { '1.0.0' })
+                New-Package "$root\next.nupkg" $case.Id '1.1.0'
+                $script:settings = "$root\settings.json"
+                if ($case.Mode -ne 'missing') { Set-Content -LiteralPath $script:settings -Value 'kept' }
+                $script:mode = $case.Mode; $script:applies = 0
+                $env:SZA_APPLY_CHECK = $root
+                $step = [pscustomobject]@{ InstallRoot = '%SZA_APPLY_CHECK%\install'; ExpectedVersion = '1.1.0'; PreservedFiles = @('%SZA_APPLY_CHECK%\settings.json', $null) }
+                $observations = [ordered]@{}
+                $exit = $null
+                $fault = try { $exit = Invoke-ApplyUpdate $step "$root\next.nupkg" "$root\velopack.log" $observations; $null } catch { $_.Exception.Message }
+                if ($script:applies -ne $case.Applies) { throw "The $($case.Mode) update ran Update.exe $script:applies times." }
+                if ($case.Fault) {
+                    if ("$fault" -notlike $case.Fault) { throw "The $($case.Mode) update was not refused: $fault" }
+                    continue
+                }
+                if ($fault) { throw "The $($case.Mode) update failed: $fault" }
+                $expectedExit = if ($case.ContainsKey('Exit')) { $case.Exit } else { 0 }
+                if ($exit -ne $expectedExit -or $observations.Before -ne '1.0.0' -or $observations.Package -ne '1.1.0' -or $observations.Preserved.Count -ne 1) {
+                    throw "The $($case.Mode) update observations were wrong: exit $exit, $($observations | ConvertTo-Json -Compress -Depth 5)"
+                }
+                if ($case.Mode -eq 'failed') { continue }
+                $failure = Get-ApplyUpdateFailure $step $observations
+                if ($case.Failure) {
+                    if ("$failure" -notlike $case.Failure) { throw "The $($case.Mode) update was misjudged: $failure" }
+                } elseif ($failure -or $observations.After -ne '1.1.0') { throw "The $($case.Mode) update did not pass: $failure" }
+            }
+        }
+        $command = '$guestPath = ' + "'$guestPath'; " + '$applyRoot = ' + "'$applyRoot'" + [Environment]::NewLine + $applyCheck.ToString()
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        & powershell.exe -NoProfile -OutputFormat Text -EncodedCommand $encoded
+        Assert ($LASTEXITCODE -eq 0) 'The guest ApplyUpdate checks failed in Windows PowerShell 5.1.'
+    }
+
     $badPath = Join-Path $scratch 'invalid.psd1'
     "@{ SchemaVersion = 1; Name = 'test'; Steps = @(@{ Id = 'x'; Account = 'Standard'; Integrity = 'Elevated'; Action = 'Script' }) }" |
         Set-Content -LiteralPath $badPath
@@ -364,4 +481,4 @@ try {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }
-Write-Host 'Scenario validation, prompt handling, native failure handling, runner source and archive checks passed.'
+Write-Host 'Scenario validation, update application, prompt handling, native failure handling, runner source and archive checks passed.'
