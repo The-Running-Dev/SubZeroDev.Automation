@@ -1,6 +1,6 @@
 # SubZeroDev.Automation — Hyper-V live acceptance results
 
-Host `beast`, fixture `SzaVerify01`. Report date 2026-12-12, updated 2026-12-13 for Cleaner Run S (check 9) and 2026-12-14 for the FileManager upgrade (check 7). All times are UTC, taken from each `run.json`.
+Host `beast`, fixture `SzaVerify01`. Report date 2026-12-12, updated 2026-12-13 for Cleaner Run S (check 9) and 2026-12-14 for the FileManager upgrade (check 7) and the caller's runner pin. All times are UTC, taken from each `run.json`.
 
 ## Verdicts
 
@@ -182,6 +182,8 @@ That archive was not recovered: a search of beast's drives (5 levels deep), `D:\
   - It runs as a LocalSystem service, `actions.runner.The-Running-Dev-SubZeroDev.Automation.Acceptance.beast-hyperv`, and is registered to the public caller repo.
   - Kept at the user's request.
   - Safeguards: the reusable workflow only runs on `workflow_dispatch` from a protected ref, `main` has a ruleset, and fork pull requests from all external contributors need approval.
-- **Caller repo** `The-Running-Dev/SubZeroDev.Automation.Acceptance` at `5356b73`: `vm-acceptance.yml` (dispatch) and `validate.yml` (PR/push check that validates both scenarios).
+- **Caller repo** `The-Running-Dev/SubZeroDev.Automation.Acceptance` at `da5e27a` (2026-12-14): `vm-acceptance.yml` (dispatch), `validate.yml` (PR/push check that validates the caller's scenarios) and `windowmanager.yml` (WindowManager acceptance, added later and pinned separately).
+  - `vm-acceptance.yml` and `validate.yml` run on runner commit `12288f727005d88875e9e68f462e00bc52755d5e`. Checks 10 and 11 above ran at caller `5356b73` on runner `b383d94`.
+  - Confirmation on the new pin: Actions run 49318462437 (`windows-vm.json`, 2026-12-14 15:13:22–15:42:20) Passed, `admin-desktop` and `standard-desktop` Passed, `run.json` `bd64f655947f4226a9a6a0cb723f15c0` records runner `12288f7`, not modified.
   - The `GUEST_*` secrets were set by the user.
   - Moving to a new runner commit means updating both the `uses:` ref and `runner_ref`.
