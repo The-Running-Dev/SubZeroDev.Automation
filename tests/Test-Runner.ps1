@@ -128,9 +128,9 @@ try {
                 $script:reg.Add($args -join ' ')
                 $global:LASTEXITCODE = if ($args[0] -eq $script:failVerb) { 1 } else { 0 }
             }
-            $sidOf = { param($name) ([Security.Principal.NTAccount]"$env:COMPUTERNAME\$name").Translate([Security.Principal.SecurityIdentifier]).Value }
-            $signedInSid = & $sidOf 'Administrator'
-            $otherSid = & $sidOf 'Guest'
+            $signedInSid = 'S-1-5-21-1-2-3-500'
+            $otherSid = 'S-1-5-21-1-2-3-1001'
+            function Get-LocalUser { param($Name) [pscustomobject]@{ SID = [pscustomobject]@{ Value = if ($Name -eq 'Administrator') { $signedInSid } else { $otherSid } } } }
             $conhost = '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}'
             $cases = @(
                 @{ Name = 'both'; Profiles = $true; Fail = $null; Fault = $null; Calls = @(

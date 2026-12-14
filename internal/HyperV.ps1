@@ -243,7 +243,7 @@ function Start-GuestTask($session, [string]$name, [string]$account, [string]$lev
         # A task started then never gets its console, so the step script never runs; the classic console host has no such wait.
         $conhost = '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}'
         foreach ($user in @($account) + @($elevatedAccount)) {
-            $sid = ([Security.Principal.NTAccount]"$env:COMPUTERNAME\$user").Translate([Security.Principal.SecurityIdentifier]).Value
+            $sid = (Get-LocalUser -Name $user).SID.Value
             $hive = "HKU\$sid"
             $loaded = $false
             if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\$sid")) {
