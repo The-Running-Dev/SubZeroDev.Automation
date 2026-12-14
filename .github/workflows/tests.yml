@@ -50,6 +50,9 @@ jobs:
       - name: Publish repository tree checks
         shell: pwsh
         run: ./tests/Test-PublishRepositoryTree.ps1
+      - name: Release package checks
+        shell: pwsh
+        run: ./tests/Test-ReleasePackage.ps1
       - name: VM defaults checks
         shell: pwsh
         run: ./tests/Test-VmDefaults.ps1

@@ -1,0 +1,19 @@
+{
+  "SchemaVersion": 1,
+  "AppId": "SubZeroDev.Sample",
+  "MainExe": "Launcher.exe",
+  "ReleaseRepository": "The-Running-Dev/SubZeroDev.Sample.Releases",
+  "PublicKey": "src/SubZeroDev.Sample.App/PackageSigningKey.pem",
+  "Icon": "src/SubZeroDev.Sample.App/Assets/app.ico",
+  "PackTitle": "SubZeroDev Sample",
+  "InstallLocation": "Either",
+  "Publish": [
+    { "Project": "src/SubZeroDev.Sample.App/SubZeroDev.Sample.App.csproj" },
+    { "Project": "src/SubZeroDev.Sample.Launcher/SubZeroDev.Sample.Launcher.csproj" }
+  ],
+  "RequiredFiles": [
+    "SubZeroDev.Sample.App.exe",
+    "SubZeroDev.Sample.App.pri",
+    "Assets/app.ico"
+  ]
+}

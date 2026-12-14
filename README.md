@@ -2,7 +2,7 @@
 
 Run install, launch, and uninstall acceptance tests for Windows apps in a disposable Hyper-V VM. One shared runner restores the VM, executes each step under the configured guest account, and collects logs, screenshots, and a machine-readable verdict. Each app owns its installer inputs, scenario JSON, and any PowerShell hooks.
 
-The repository also holds shared release tooling for the same apps: `Initialize-ReleaseKey.ps1` reads the key list an app repository keeps in `.github/release-keys.json` and sets up the private keys its release workflows use in CI, such as signing and deploy keys. `Initialize-ReleaseApp.ps1` stores the credentials of the GitHub Apps the list names, which release jobs mint short-lived tokens with, and `Publish-RepositoryTree.ps1` pushes a folder to another repository with such a token. `Start-Release.ps1` then checks those credentials and the release version, starts the release workflow and watches the run. See [Release keys](docs/release-keys.md).
+The repository also holds shared release tooling for the same apps: `Initialize-ReleaseKey.ps1` reads the key list an app repository keeps in `.github/release-keys.json` and sets up the private keys its release workflows use in CI, such as signing and deploy keys. `Initialize-ReleaseApp.ps1` stores the credentials of the GitHub Apps the list names, which release jobs mint short-lived tokens with, and `Publish-RepositoryTree.ps1` pushes a folder to another repository with such a token. `Start-Release.ps1` then checks those credentials and the release version, starts the release workflow and watches the run. See [Release keys](docs/release-keys.md). In that workflow, `New-ReleasePackage.ps1` builds and signs the Velopack release from the app's `.github/release.json`, and `Publish-Release.ps1` publishes it to the app's release repository; see [Release packages](docs/release-packages.md).
 
 ## Quick Start
 
@@ -34,5 +34,6 @@ The script loads `windows-vm.json` from your current directory. Use `-ScenarioPa
 | [GitHub Actions](docs/ci.md) | Run acceptance from a trusted app workflow and collect evidence on a dedicated Hyper-V runner |
 | [Results and troubleshooting](docs/results.md) | Evidence files, interpreting failures, and retrying a run |
 | [Release keys](docs/release-keys.md) | One-time setup of the release signing keys, deploy keys and GitHub Apps an app lists in `.github/release-keys.json`: backup, Actions secret, deploy key, public-key files and App installation; publishing to another repository with an App token; then starting the release with `Start-Release.ps1` |
+| [Release packages](docs/release-packages.md) | Building, signing and checking an app's Velopack release with `New-ReleasePackage.ps1` from its `.github/release.json`, and publishing it with `Publish-Release.ps1` |
 
 Use the shared checkout on `main` during local iterations. CI can pin a known commit when it needs to reproduce an acceptance result. Both use the same app scenario.
