@@ -313,6 +313,47 @@ function Get-GuestStepState($session, [string]$task, [int]$desktop, [string]$out
     }
 }
 
+function Save-GuestStepDiagnostics($session, [string]$output, [string]$account, [int]$desktop, [int]$seconds, [string]$path) {
+    # The checkpoint is restored by the next run, so a step that timed out leaves no other trace of what the guest was doing.
+    # This can be published as evidence: command lines are limited to the hosts of a step, and no script or module logging is read.
+    Invoke-Command -Session $session -ArgumentList $output,$account,$desktop,$seconds -ScriptBlock {
+        param($output,$account,$desktop,$seconds)
+        $since = (Get-Date).AddSeconds(-$seconds)
+        $hosts = 'powershell.exe','conhost.exe','OpenConsole.exe','WindowsTerminal.exe'
+        $processes = @(Get-CimInstance Win32_Process -Filter "SessionId=$desktop" | ForEach-Object {
+            $item = [ordered]@{
+                Id = $_.ProcessId; Parent = $_.ParentProcessId; Name = $_.Name; Started = "$($_.CreationDate)"
+                CpuSeconds = [math]::Round(($_.KernelModeTime + $_.UserModeTime) / 1e7, 1)
+            }
+            if ($_.Name -in $hosts) {
+                $item.CommandLine = $_.CommandLine
+                $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+                if ($process) {
+                    $item.Waits = @($process.Threads | ForEach-Object { "$($_.ThreadState)/$(if ($_.ThreadState -eq 'Wait') { $_.WaitReason })" } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" })
+                    try { $item.Modules = @($process.Modules | ForEach-Object { $_.ModuleName }) } catch { $item.Modules = @("Unreadable: $($_.Exception.Message)") }
+                }
+            }
+            [pscustomobject]$item
+        })
+        $events = foreach ($log in 'Application','System','Windows PowerShell','Microsoft-Windows-PowerShell/Operational','Microsoft-Windows-TaskScheduler/Operational','Microsoft-Windows-AppXDeploymentServer/Operational','Microsoft-Windows-Windows Defender/Operational') {
+            Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -MaxEvents 60 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Id -notin 4103,4104 } | ForEach-Object {
+                    $message = "$($_.Message)"
+                    [pscustomobject]@{ Time = "$($_.TimeCreated)"; Log = $log; Id = $_.Id; Level = "$($_.LevelDisplayName)"; Message = $message.Substring(0, [math]::Min(400, $message.Length)) }
+                }
+        }
+        $sid = (Get-LocalUser -Name $account -ErrorAction SilentlyContinue).SID.Value
+        $console = Get-ItemProperty -LiteralPath "Registry::HKEY_USERS\$sid\Console\%%Startup" -ErrorAction SilentlyContinue
+        [pscustomobject]@{
+            Captured = "$(Get-Date)"
+            ConsoleHost = [pscustomobject]@{ DelegationConsole = $console.DelegationConsole; DelegationTerminal = $console.DelegationTerminal }
+            Output = @(Get-ChildItem -LiteralPath $output -Force -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Length = $_.Length; Written = "$($_.LastWriteTime)" } })
+            Processes = $processes
+            Events = @($events)
+        }
+    } | Select-Object * -ExcludeProperty PSComputerName,RunspaceId,PSShowComputerName | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding UTF8
+}
+
 function Get-VirtualComputer([guid]$id) {
     Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_ComputerSystem -Filter "Name='$id'"
 }
@@ -567,6 +608,8 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
             Start-Sleep -Milliseconds 350
         }
         if (-not $settled) {
+            try { Save-GuestStepDiagnostics $session $output $account.Name $desktop ([int]$timer.Elapsed.TotalSeconds + 60) (Join-Path $hostEvidence 'timeout.json') }
+            catch { $result.DiagnosticsError = $_.Exception.Message }
             if (-not $launched) { throw "Start-menu launch timed out in the '$launchPhase' phase." }
             $detail = if ($state) {
                 $started = if ($state.Ready) { 'yes' } else { 'no' }

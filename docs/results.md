@@ -11,7 +11,7 @@ After the runner acquires the VM lock and creates the run directory, it stages t
 | `<run-id>/run.json` | Overall status, failure phase, VM and checkpoint, runner commit, host and guest versions, input SHA-256 hashes, step results, and errors |
 | `<run-id>/host-scripts.json` | SHA-256 hashes of the host entry point and runner scripts |
 | `<run-id>/guest-evidence/<account>/<step-id>/` | When available, `result.json`, `worker.log`, `msi.log`, `wizard.json`, and files written by hooks |
-| `<run-id>/host-evidence/<step-id>/` | Host-captured prompt screenshots and any failure screenshot |
+| `<run-id>/host-evidence/<step-id>/` | Host-captured prompt screenshots and any failure screenshot. A step that timed out also has `timeout.json`: the desktop's processes, recent guest events, the account's console host, and the step's output files |
 | `<run-id>/inputs/` | Staged scenario, worker scripts, hooks, and exact package files |
 | `<run-id>.zip` | Manifest and collected evidence. Inputs stay in the local run directory |
 
