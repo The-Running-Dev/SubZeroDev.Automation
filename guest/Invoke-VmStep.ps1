@@ -58,6 +58,11 @@ try {
             $process.WaitForExit()
             $nativeExit = $process.ExitCode
         }
+        'ApplyUpdate' {
+            . (Join-Path $PSScriptRoot 'Velopack.ps1')
+            $result.Observations = [ordered]@{}
+            $nativeExit = Invoke-ApplyUpdate $step $context.PackagePath (Join-Path $OutputPath 'velopack.log') $result.Observations
+        }
         'AssertMsi' {
             $products = @(Get-InstalledMsi $productCode)
             $observed = @($products | ForEach-Object Context)
@@ -84,9 +89,16 @@ try {
         }
     }
     $result.NativeExitCode = $nativeExit
-    if ($step.Action -in 'InstallMsi','UninstallMsi','RunPackage' -and $nativeExit -notin @($step.ExpectedExitCodes)) {
+    if ($step.Action -in 'InstallMsi','UninstallMsi','RunPackage','ApplyUpdate' -and $nativeExit -notin @($step.ExpectedExitCodes)) {
         $result.AssertionFailed = $true
         throw "Expected native exit code $($step.ExpectedExitCodes -join ' or '), got $nativeExit."
+    }
+    if ($step.Action -eq 'ApplyUpdate') {
+        $failure = Get-ApplyUpdateFailure $step $result.Observations
+        if ($failure) {
+            $result.AssertionFailed = $true
+            throw $failure
+        }
     }
     if ($step.PSObject.Properties['Assertions'] -and $step.Assertions.Count) {
         . (Join-Path $PSScriptRoot 'StateAssertions.ps1')

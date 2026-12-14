@@ -48,7 +48,7 @@ function Read-Scenario([string]$path) {
         }
         $id = $raw['Id']
         foreach ($key in $raw.Keys) {
-            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds','FreshSignIn','ShellProcess') {
+            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds','FreshSignIn','ShellProcess','InstallRoot','ExpectedVersion','PreservedFiles') {
                 throw "Step '$id' contains unknown field '$key'."
             }
         }
@@ -60,7 +60,7 @@ function Read-Scenario([string]$path) {
         $timeout = $raw['TimeoutSeconds'] ?? 300
         $promptWait = $raw['PromptWaitSeconds'] ?? 15
         if ($account -cnotin 'Administrator','Standard' -or $integrity -cnotin 'Limited','Elevated') { throw "Invalid account or integrity in '$id'." }
-        if ($action -cnotin 'InstallMsi','UninstallMsi','RunPackage','AssertMsi','AssertState','Script') { throw "Unknown action in '$id'." }
+        if ($action -cnotin 'InstallMsi','UninstallMsi','RunPackage','AssertMsi','AssertState','Script','ApplyUpdate') { throw "Unknown action in '$id'." }
         if (($timeout -isnot [int] -and $timeout -isnot [long]) -or $timeout -lt 1 -or $timeout -gt 7200) { throw "Invalid timeout in '$id'." }
         if (($promptWait -isnot [int] -and $promptWait -isnot [long]) -or $promptWait -lt 0 -or $promptWait -gt 120) { throw "Invalid prompt wait in '$id'." }
         foreach ($answer in $answers) {
@@ -69,10 +69,11 @@ function Read-Scenario([string]$path) {
         if ($account -eq 'Standard' -and $integrity -eq 'Elevated' -and ($answers.Count -eq 0 -or $answers[0] -ne 'Credential')) {
             throw "Step '$id' needs Credential as its first prompt answer."
         }
-        if ($package -or $action -in 'InstallMsi','RunPackage') {
+        if ($package -or $action -in 'InstallMsi','RunPackage','ApplyUpdate') {
             if (-not $package -or -not $packages.ContainsKey($package)) { throw "Missing or unknown package in '$id'." }
             $requiredExtension = if ($action -eq 'InstallMsi') { '.msi' } else { '.exe' }
             if ($action -in 'AssertMsi','UninstallMsi') { $requiredExtension = '.msi' }
+            if ($action -eq 'ApplyUpdate') { $requiredExtension = '.nupkg' }
             if ($action -notin 'Script','AssertState' -and [IO.Path]::GetExtension($packages[$package]) -ne $requiredExtension) {
                 throw "Step '$id' requires a $requiredExtension input."
             }
@@ -99,6 +100,24 @@ function Read-Scenario([string]$path) {
         $search = $raw['LaunchSearch']
         if ($search -and ($search -isnot [string] -or $search -notmatch '^[\x20-\x7e]{1,100}$')) { throw "LaunchSearch in '$id' must be printable ASCII." }
         if ($raw['Arguments'] -and $raw['Arguments'] -isnot [string]) { throw "Arguments in '$id' must be an explicit Windows command-line string." }
+        $preservedFiles = @($raw['PreservedFiles'] ?? @())
+        if ($action -eq 'ApplyUpdate') {
+            # Guest paths may start with an environment variable, which the guest expands for the step's account.
+            $guestPath = '^(?:%[A-Za-z_][A-Za-z0-9_()]*%|[A-Za-z]:)\\[^"<>|?*\x00-\x1f]*$'
+            if ($raw['Arguments']) { throw "Step '$id' cannot pass Arguments to ApplyUpdate." }
+            if ($raw['InstallRoot'] -isnot [string] -or $raw['InstallRoot'] -notmatch $guestPath) { throw "InstallRoot in '$id' must be an absolute guest path." }
+            if ($raw['ExpectedVersion'] -isnot [string] -or $raw['ExpectedVersion'] -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+                throw "ExpectedVersion in '$id' must be a semantic version."
+            }
+            foreach ($preserved in $preservedFiles) {
+                if ($preserved -isnot [string] -or $preserved -notmatch $guestPath) { throw "PreservedFiles in '$id' must be absolute guest paths." }
+            }
+            . (Join-Path $PSScriptRoot '../guest/Velopack.ps1')
+            $identity = Get-NupkgIdentity $packages[$package]
+            if ($identity.Version -ne $raw['ExpectedVersion']) { throw "Step '$id' expects $($raw['ExpectedVersion']), but its package holds $($identity.Version)." }
+        } elseif ($raw.ContainsKey('InstallRoot') -or $raw.ContainsKey('ExpectedVersion') -or $raw.ContainsKey('PreservedFiles')) {
+            throw "InstallRoot, ExpectedVersion and PreservedFiles in '$id' require an ApplyUpdate step."
+        }
         $assertions = @($raw['Assertions'] ?? @())
         if ($action -eq 'AssertState' -and -not $assertions.Count) { throw "Step '$id' needs at least one assertion." }
         $assertionWait = $raw['AssertionWaitSeconds'] ?? 0
@@ -118,6 +137,7 @@ function Read-Scenario([string]$path) {
             WizardButtons = $buttons
             Assertions = $assertions; AssertionWaitSeconds = [int]$assertionWait
             FreshSignIn = $freshSignIn; ShellProcess = $shell
+            InstallRoot = $raw['InstallRoot']; ExpectedVersion = $raw['ExpectedVersion']; PreservedFiles = $preservedFiles
         }
     }
     [pscustomobject]@{ Name = $data['Name']; Path = $file.FullName; Packages = $packages; Steps = @($steps); Variables = $variables }
