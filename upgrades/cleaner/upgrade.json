@@ -1,0 +1,20 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Cleaner upgrade from 1.0.0-preview.1 to 1.0.0-preview.2",
+  "Packages": {
+    "previous": "previous/SubZeroDev.Cleaner-1.0.0-preview.1-win-preview-Setup.exe",
+    "candidate": "candidate/SubZeroDev.Cleaner-1.0.0-preview.2-win-preview-full.nupkg"
+  },
+  "Variables": {
+    "PreviousVersion": "1.0.0-preview.1",
+    "CandidateVersion": "1.0.0-preview.2"
+  },
+  "Steps": [
+    { "Id": "install-previous", "Account": "Standard", "Action": "RunPackage", "Package": "previous", "Arguments": "--silent", "TimeoutSeconds": 600 },
+    { "Id": "seed-previous", "Account": "Standard", "Action": "Script", "Script": "hooks/Seed-Previous.ps1", "TimeoutSeconds": 400 },
+    { "Id": "apply-candidate", "Account": "Standard", "Action": "ApplyUpdate", "Package": "candidate",
+      "InstallRoot": "%LOCALAPPDATA%\\SubZeroDev.Cleaner", "ExpectedVersion": "1.0.0-preview.2",
+      "PreservedFiles": [ "%LOCALAPPDATA%\\SubZeroDev\\Cleaner\\upgrade-canary.json" ], "TimeoutSeconds": 600 },
+    { "Id": "start-updated-app", "Account": "Standard", "Action": "Script", "Script": "hooks/Test-Upgraded.ps1", "TimeoutSeconds": 400 }
+  ]
+}

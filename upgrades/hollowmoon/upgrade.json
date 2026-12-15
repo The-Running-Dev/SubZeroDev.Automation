@@ -1,0 +1,50 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Hollow Moon upgrade from 0.1.5 to 0.1.6",
+  "Packages": {
+    "previous": "previous/SubZeroDev.HollowMoon-0.1.5-win-stable-Setup.exe",
+    "candidate": "candidate/SubZeroDev.HollowMoon-0.1.6-win-stable-full.nupkg",
+    "journey": "journey/journey.json"
+  },
+  "Variables": {
+    "PreviousVersion": "0.1.5",
+    "CandidateVersion": "0.1.6"
+  },
+  "Steps": [
+    {
+      "Id": "install-previous",
+      "Account": "Standard",
+      "Action": "RunPackage",
+      "Package": "previous",
+      "Arguments": "--silent",
+      "TimeoutSeconds": 300
+    },
+    {
+      "Id": "save-journey",
+      "Account": "Standard",
+      "Action": "Script",
+      "Package": "journey",
+      "Script": "hooks/Seed-Journey.ps1"
+    },
+    {
+      "Id": "apply-candidate",
+      "Account": "Standard",
+      "Action": "ApplyUpdate",
+      "Package": "candidate",
+      "InstallRoot": "%LOCALAPPDATA%\\SubZeroDev.HollowMoon",
+      "ExpectedVersion": "0.1.6",
+      "PreservedFiles": [
+        "%LOCALAPPDATA%\\SubZeroDev\\HollowMoon.SmokeTest\\journey.json",
+        "%LOCALAPPDATA%\\SubZeroDev\\HollowMoon.SmokeTest\\settings.json"
+      ]
+    },
+    {
+      "Id": "start-updated-game",
+      "Account": "Standard",
+      "Action": "Script",
+      "Package": "journey",
+      "Script": "hooks/Test-UpgradedGame.ps1",
+      "TimeoutSeconds": 600
+    }
+  ]
+}
