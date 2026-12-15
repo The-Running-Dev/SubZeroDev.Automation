@@ -1,0 +1,20 @@
+{
+  "SchemaVersion": 1,
+  "Name": "HotCorners upgrade from 1.0.0-preview.3 to 1.0.0-preview.4",
+  "Packages": {
+    "previous": "previous/SubZeroDev.HotCorners-1.0.0-preview.3-win-preview-Setup.exe",
+    "candidate": "candidate/SubZeroDev.HotCorners-1.0.0-preview.4-win-preview-full.nupkg"
+  },
+  "Variables": {
+    "PreviousVersion": "1.0.0-preview.3",
+    "CandidateVersion": "1.0.0-preview.4"
+  },
+  "Steps": [
+    { "Id": "install-previous", "Account": "Standard", "Action": "RunPackage", "Package": "previous", "Arguments": "--silent", "TimeoutSeconds": 600 },
+    { "Id": "seed-previous", "Account": "Standard", "Action": "Script", "Script": "hooks/Seed-Previous.ps1", "TimeoutSeconds": 400 },
+    { "Id": "apply-candidate", "Account": "Standard", "Action": "ApplyUpdate", "Package": "candidate",
+      "InstallRoot": "%LOCALAPPDATA%\\SubZeroDev.HotCorners", "ExpectedVersion": "1.0.0-preview.4",
+      "PreservedFiles": [ "%LOCALAPPDATA%\\SubZeroDev\\HotCorners\\upgrade-canary.json" ], "TimeoutSeconds": 600 },
+    { "Id": "start-updated-app", "Account": "Standard", "Action": "Script", "Script": "hooks/Test-Upgraded.ps1", "TimeoutSeconds": 400 }
+  ]
+}

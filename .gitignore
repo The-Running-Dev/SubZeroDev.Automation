@@ -1,1 +1,4 @@
 /vm-results/
+/upgrades/*/previous/
+/upgrades/*/candidate/
+/upgrades/*/verdict.json

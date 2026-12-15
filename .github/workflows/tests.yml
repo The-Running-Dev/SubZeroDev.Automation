@@ -56,3 +56,6 @@ jobs:
       - name: VM defaults checks
         shell: pwsh
         run: ./tests/Test-VmDefaults.ps1
+      - name: Upgrade scenario checks
+        shell: pwsh
+        run: ./tests/Test-UpgradeScenarios.ps1

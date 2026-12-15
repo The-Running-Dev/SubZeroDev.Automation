@@ -1,0 +1,20 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Media upgrade from 0.1.0-preview.2 to 0.1.0-preview.3",
+  "Packages": {
+    "previous": "previous/SubZeroDev.Media.Desktop-0.1.0-preview.2-win-preview-Setup.exe",
+    "candidate": "candidate/SubZeroDev.Media.Desktop-0.1.0-preview.3-win-preview-full.nupkg"
+  },
+  "Variables": {
+    "PreviousVersion": "0.1.0-preview.2",
+    "CandidateVersion": "0.1.0-preview.3"
+  },
+  "Steps": [
+    { "Id": "install-previous", "Account": "Standard", "Action": "RunPackage", "Package": "previous", "Arguments": "--silent", "TimeoutSeconds": 600 },
+    { "Id": "seed-previous", "Account": "Standard", "Action": "Script", "Script": "hooks/Seed-Previous.ps1", "TimeoutSeconds": 400 },
+    { "Id": "apply-candidate", "Account": "Standard", "Action": "ApplyUpdate", "Package": "candidate",
+      "InstallRoot": "%LOCALAPPDATA%\\SubZeroDev.Media.Desktop", "ExpectedVersion": "0.1.0-preview.3",
+      "PreservedFiles": [ "%LOCALAPPDATA%\\SubZeroDev.Media\\upgrade-canary.json" ], "TimeoutSeconds": 600 },
+    { "Id": "start-updated-app", "Account": "Standard", "Action": "Script", "Script": "hooks/Test-Upgraded.ps1", "TimeoutSeconds": 400 }
+  ]
+}
