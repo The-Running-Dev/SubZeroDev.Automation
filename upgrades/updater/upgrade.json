@@ -1,0 +1,22 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Platform.Updater self-update from probe 1.0.0 to 1.0.1",
+  "Packages": {
+    "previous": "previous/SubZeroDev.UpdaterProbe.VmUpgrade-1.0.0-win-stable-Setup.exe",
+    "candidate": "feed/SubZeroDev.UpdaterProbe.VmUpgrade-1.0.1-win-stable-full.nupkg",
+    "feed-signature": "feed/SubZeroDev.UpdaterProbe.VmUpgrade-1.0.1-win-stable-full.nupkg.sig",
+    "feed-releases": "feed/releases.win-stable.json",
+    "feed-assets": "feed/assets.win-stable.json",
+    "feed-sums": "feed/SHA256SUMS",
+    "signing-key": "key/public.pem"
+  },
+  "Variables": {
+    "PreviousVersion": "1.0.0",
+    "CandidateVersion": "1.0.1"
+  },
+  "Steps": [
+    { "Id": "install-previous", "Account": "Standard", "Action": "RunPackage", "Package": "previous", "Arguments": "--silent", "TimeoutSeconds": 600 },
+    { "Id": "seed-previous", "Account": "Standard", "Action": "Script", "Script": "hooks/Seed-Previous.ps1", "TimeoutSeconds": 400 },
+    { "Id": "self-update", "Account": "Standard", "Action": "Script", "Script": "hooks/Test-SelfUpdate.ps1", "TimeoutSeconds": 600 }
+  ]
+}
