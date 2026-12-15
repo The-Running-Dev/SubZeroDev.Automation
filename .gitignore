@@ -2,3 +2,5 @@
 /upgrades/*/previous/
 /upgrades/*/candidate/
 /upgrades/*/verdict.json
+/upgrades/*/feed/
+/upgrades/*/key/
