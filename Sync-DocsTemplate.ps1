@@ -177,7 +177,7 @@ foreach ($group in ($drifted | Group-Object Repository)) {
         if ($remote.Count -gt 0) { Write-Host "$repo`: branch $Branch already exists; skipped."; continue }
 
         $folder = Join-Path $WorkDirectory $name
-        $null = Invoke-Native "gh repo clone $repo" gh repo clone $repo $folder -- --quiet --depth 1
+        $null = Invoke-Native "git clone $repo" git clone --quiet --depth 1 "https://github.com/$repo.git" $folder
         $base = $group.Group[0].Default
         $null = Invoke-Native 'git switch' git -C $folder switch --quiet -c $Branch
 
@@ -186,7 +186,7 @@ foreach ($group in ($drifted | Group-Object Repository)) {
         $after = $SkipGate ? 'skipped' : (Invoke-DocumentationGate $folder)
         if ($before -eq 'passed' -and $after -ne 'passed') { throw "the documentation gate passed before the update and does not after it (clone kept at $folder): $after" }
 
-        foreach ($item in $group.Group) { $null = Invoke-Native 'git add' git -C $folder add -- $item.File }
+        foreach ($item in $group.Group) { $null = Invoke-Native 'git add' git -C $folder add '--' $item.File }
         $null = Invoke-Native 'git diff --check' git -C $folder diff --cached --check
         $short = $templateLabel.Substring(0, 7)
         $null = Invoke-Native 'git commit' git -C $folder commit --quiet -m "Sync documentation scripts with Docs-Template $short"
@@ -205,7 +205,7 @@ Documentation gate (``build/Test-Documentation.ps1``) run in a clone: before thi
 Opened by ``Sync-DocsTemplate.ps1`` in The-Running-Dev/SubZeroDev.Automation.
 "@
         $url = Invoke-Native "gh pr create in $repo" gh pr create --repo $repo --base $base --head $Branch --title "Sync documentation scripts with Docs-Template $short" --body $body
-        Write-Host "$repo`: $($url | Select-Object -Last 1)"
+        Write-Host "$repo`: $($url | Where-Object { $_ -match '^https://github\.com/.+/pull/\d+$' } | Select-Object -Last 1)"
     }
     catch {
         $failed++
