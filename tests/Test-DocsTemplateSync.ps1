@@ -127,3 +127,4 @@ finally {
 }
 
 Write-Host "Docs template sync checks passed ($checks cases)."
+exit 0
