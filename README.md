@@ -35,5 +35,6 @@ The script loads `windows-vm.json` from your current directory. Use `-ScenarioPa
 | [Results and troubleshooting](docs/results.md) | Evidence files, interpreting failures, and retrying a run |
 | [Release keys](docs/release-keys.md) | One-time setup of the release signing keys, deploy keys and GitHub Apps an app lists in `.github/release-keys.json`: backup, Actions secret, deploy key, public-key files and App installation; publishing to another repository with an App token; then starting the release with `Start-Release.ps1` |
 | [Release packages](docs/release-packages.md) | Building, signing and checking an app's Velopack release with `New-ReleasePackage.ps1` from its `.github/release.json`, and publishing it with `Publish-Release.ps1` |
+| [Docs template sync](docs/docs-template-sync.md) | Reporting which documentation projects have drifted from Docs-Template's `docs.ps1`, gate and homepage scripts with `Sync-DocsTemplate.ps1`, and opening a pull request in each |
 
 Use the shared checkout on `main` during local iterations. CI can pin a known commit when it needs to reproduce an acceptance result. Both use the same app scenario.
