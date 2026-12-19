@@ -48,7 +48,7 @@ function Read-Scenario([string]$path) {
         }
         $id = $raw['Id']
         foreach ($key in $raw.Keys) {
-            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds','FreshSignIn','HoldShiftAtSignIn','ShellProcess','InstallRoot','ExpectedVersion','PreservedFiles') {
+            if ($key -notin 'Id','Account','Integrity','Action','Package','Arguments','ExpectedExitCodes','Script','PromptAnswers','TimeoutSeconds','ProductCode','Context','InstallPath','LaunchSearch','PromptWaitSeconds','WizardButtons','Assertions','AssertionWaitSeconds','FreshSignIn','HoldShiftAtSignIn','ShellProcess','InstallRoot','ExpectedVersion','PreservedFiles','SessionEnd') {
                 throw "Step '$id' contains unknown field '$key'."
             }
         }
@@ -125,6 +125,10 @@ function Read-Scenario([string]$path) {
             $assertionWait -gt 120 -or $assertionWait -ge $timeout) { throw "Invalid assertion wait in '$id'." }
         foreach ($check in $assertions) { Confirm-StateAssertion $check $id }
         $freshSignIn = $raw['FreshSignIn'] ?? $false
+        $sessionEnd = $raw['SessionEnd']
+        if ($null -ne $sessionEnd -and ($sessionEnd -cnotin 'SignOut','Restart','Shutdown' -or $action -ne 'Script' -or $integrity -ne 'Limited')) {
+            throw "SessionEnd in '$id' requires a limited Script step and SignOut, Restart or Shutdown."
+        }
         if ($freshSignIn -isnot [bool]) { throw "FreshSignIn in '$id' must be true or false." }
         $shell = $raw['ShellProcess'] ?? 'explorer.exe'
         if ($shell -isnot [string] -or $shell -notmatch '^[A-Za-z0-9_. -]{1,100}\.exe$') { throw "ShellProcess in '$id' must be an .exe file name." }
@@ -141,6 +145,7 @@ function Read-Scenario([string]$path) {
             WizardButtons = $buttons
             Assertions = $assertions; AssertionWaitSeconds = [int]$assertionWait
             FreshSignIn = $freshSignIn; ShellProcess = $shell; HoldShiftAtSignIn = $holdShift
+            SessionEnd = $sessionEnd
             InstallRoot = $raw['InstallRoot']; ExpectedVersion = $raw['ExpectedVersion']; PreservedFiles = $preservedFiles
         }
     }

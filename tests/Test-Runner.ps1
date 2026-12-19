@@ -5,6 +5,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'internal/Scenario.ps1')
 . (Join-Path $root 'internal/HyperV.ps1')
 . (Join-Path $root 'internal/Unattend.ps1')
+& (Join-Path $PSScriptRoot 'Test-SessionTransition.ps1')
 
 function Assert($condition, [string]$message) {
     if (-not $condition) { throw $message }
@@ -385,6 +386,31 @@ try {
         Assert ("$fault" -like '*HoldShiftAtSignIn in*') 'An unsafe or malformed held-Shift scenario was accepted.'
     }
     $example.Steps[0].Remove('HoldShiftAtSignIn')
+    $example.Steps[0].FreshSignIn = $true
+    $example.Steps[0].ShellProcess = 'explorer.exe'
+    foreach ($transition in 'SignOut','Restart','Shutdown','Bogus',42) {
+        $example.Steps[0].SessionEnd = $transition
+        $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+        $loaded=$null
+        $fault=try { $loaded=Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
+        if ($transition -in 'SignOut','Restart','Shutdown') {
+            Assert (-not $fault -and $loaded.Steps[0].SessionEnd -eq $transition) 'Session transition was not loaded.'
+        } else { Assert ("$fault" -like '*SessionEnd in*') 'Invalid session transition was accepted.' }
+    }
+    $example.Steps[0].Remove('SessionEnd')
+    foreach ($case in @(@{Integrity='Elevated';Action='Script'}, @{Integrity='Limited';Action='UninstallMsi'})) {
+        $example.Steps[0].SessionEnd='SignOut'
+        $example.Steps[0].Integrity=$case.Integrity
+        $example.Steps[0].Action=$case.Action
+        $example.Steps[0].ProductCode='{11111111-1111-1111-1111-111111111111}'
+        $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+        $fault=try { Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
+        Assert ("$fault" -like '*SessionEnd in*') 'An unsafe session transition combination was accepted.'
+    }
+    $example.Steps[0].Remove('SessionEnd')
+    $example.Steps[0].Integrity='Limited'
+    $example.Steps[0].Action='Script'
+    $example.Steps[0].Remove('ProductCode')
     foreach ($case in @{ FreshSignIn = 'yes' }, @{ ShellProcess = "a.exe' OR Name LIKE '%" }) {
         $example.Steps[0].FreshSignIn = $case['FreshSignIn'] ?? $true
         $example.Steps[0].ShellProcess = $case['ShellProcess'] ?? 'My.Shell.exe'
