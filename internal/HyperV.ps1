@@ -125,6 +125,14 @@ function Clear-GuestAutoLogon($session) {
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference = 'Stop'
         $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $properties = Get-ItemProperty $key
+        if ($properties.PSObject.Properties['AutomationShiftOverrideBackup']) {
+            $saved = [Management.Automation.PSSerializer]::Deserialize($properties.AutomationShiftOverrideBackup)
+            if ($saved.Exists) {
+                $null = New-ItemProperty $key IgnoreShiftOverride -Value $saved.Value -PropertyType $saved.Kind -Force
+            } else { Remove-ItemProperty $key IgnoreShiftOverride -ErrorAction SilentlyContinue }
+            Remove-ItemProperty $key AutomationShiftOverrideBackup
+        }
         if ((Get-ItemProperty $key).PSObject.Properties['AutomationOwnsAutoLogon']) {
             Set-ItemProperty $key AutoAdminLogon '0'
             if ((Get-ItemProperty $key).PSObject.Properties['DefaultPassword']) {
@@ -135,15 +143,44 @@ function Clear-GuestAutoLogon($session) {
     }
 }
 
-function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe') {
+function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe', [bool]$holdShift = $false) {
+    $keyboard = $null
+    try {
+        if ($holdShift) {
+            $keyboard = Get-CimAssociatedInstance -InputObject (Get-VirtualComputer $id) -ResultClassName Msvm_Keyboard
+            # Set the cleanup target before attempting PressKey: a failed reply can
+            # still mean the guest accepted the key. Left Shift is VK_LSHIFT.
+            $null = Invoke-VirtualMethod $keyboard PressKey @{ keyCode = [uint32]0xA0 }
+        }
+        Switch-GuestDesktopCore $session $id $admin $user $sid $shellProcess $holdShift $keyboard
+    } finally {
+        if ($keyboard) { $null = Invoke-VirtualMethod $keyboard ReleaseKey @{ keyCode = [uint32]0xA0 } }
+    }
+}
+
+function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess, [bool]$holdShift, $keyboard) {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $previousBoot = Invoke-Command -Session $session -ScriptBlock {
             (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
         }
-        Invoke-Command -Session $session -ArgumentList $user.UserName,$user.Password -ScriptBlock {
-            param($name,$secret)
+        Invoke-Command -Session $session -ArgumentList $user.UserName,$user.Password,$holdShift -ScriptBlock {
+            param($name,$secret,$holdShift)
             $ErrorActionPreference = 'Stop'
             $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            if ($holdShift) {
+                $properties = Get-ItemProperty $key
+                if (-not $properties.PSObject.Properties['AutomationShiftOverrideBackup']) {
+                    $exists = [bool]$properties.PSObject.Properties['IgnoreShiftOverride']
+                    $saved = @{ Exists=$exists; Value=$null; Kind='String' }
+                    if ($exists) {
+                        $registryKey = Get-Item $key
+                        $saved.Value = $registryKey.GetValue('IgnoreShiftOverride', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                        $saved.Kind = $registryKey.GetValueKind('IgnoreShiftOverride').ToString()
+                    }
+                    Set-ItemProperty $key AutomationShiftOverrideBackup ([Management.Automation.PSSerializer]::Serialize($saved)) -Type String
+                }
+                Set-ItemProperty $key IgnoreShiftOverride '1' -Type String
+            }
             Set-ItemProperty $key AutomationOwnsAutoLogon 1 -Type DWord
             Set-ItemProperty $key DefaultUserName $name
             Set-ItemProperty $key DefaultDomainName $env:COMPUTERNAME
@@ -162,6 +199,11 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
             $lastError = $null
             $quiet = $null
             while ($timer.Elapsed.TotalMinutes -lt 8) {
+                if ($holdShift) {
+                    # The virtual keyboard can reset during reboot. Reassert the
+                    # held key until the new shell has settled; never send host input.
+                    $null = Invoke-VirtualMethod $keyboard PressKey @{ keyCode = [uint32]0xA0 }
+                }
                 if (-not $session -or $session.State -ne 'Opened') {
                     if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
                     $session = Open-GuestSession $id $admin

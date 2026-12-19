@@ -137,7 +137,7 @@ try {
         $desktop = if (-not $step.FreshSignIn) { Get-GuestDesktop $session $account.Sid $step.ShellProcess }
         if (-not $desktop) {
             $credential = if ($step.Account -eq 'Administrator') { $AdminCredential } else { $StandardCredential }
-            $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $credential $account.Sid $step.ShellProcess
+            $session = Switch-GuestDesktop $session $vm.Id $AdminCredential $credential $account.Sid $step.ShellProcess $step.HoldShiftAtSignIn
             $desktop = Get-GuestDesktop $session $account.Sid $step.ShellProcess
         }
         $phase = 'Execution'
