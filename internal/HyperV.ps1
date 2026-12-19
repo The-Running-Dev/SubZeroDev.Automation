@@ -144,21 +144,45 @@ function Clear-GuestAutoLogon($session) {
 }
 
 function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe', [bool]$holdShift = $false) {
-    $keyboard = $null
+    $failure = $null
     try {
         if ($holdShift) {
-            $keyboard = Get-CimAssociatedInstance -InputObject (Get-VirtualComputer $id) -ResultClassName Msvm_Keyboard
-            # Set the cleanup target before attempting PressKey: a failed reply can
-            # still mean the guest accepted the key. Left Shift is VK_LSHIFT.
-            $null = Invoke-VirtualMethod $keyboard PressKey @{ keyCode = [uint32]0xA0 }
+            $null = Set-GuestShiftState $id $true
         }
-        Switch-GuestDesktopCore $session $id $admin $user $sid $shellProcess $holdShift $keyboard
+        Switch-GuestDesktopCore $session $id $admin $user $sid $shellProcess $holdShift
+    } catch {
+        $failure = $_
+        throw
     } finally {
-        if ($keyboard) { $null = Invoke-VirtualMethod $keyboard ReleaseKey @{ keyCode = [uint32]0xA0 } }
+        if ($holdShift) {
+            try { $null = Set-GuestShiftState $id $false }
+            catch {
+                if ($failure) { throw [InvalidOperationException]::new("$($failure.Exception.Message) Shift cleanup also failed: $($_.Exception.Message)", $failure.Exception) }
+                throw
+            }
+        }
     }
 }
 
-function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess, [bool]$holdShift, $keyboard) {
+function Set-GuestShiftState([guid]$id, [bool]$down, [bool]$allowReset = $false) {
+    try {
+        # Reacquire after reboot; never reuse an instance from the previous boot.
+        $keyboard = Get-CimAssociatedInstance -InputObject (Get-VirtualComputer $id) -ResultClassName Msvm_Keyboard
+        $state = Invoke-VirtualMethod $keyboard IsKeyPressed @{ keyCode = [uint32]0xA0 }
+        if ([bool]$state.keyState -ne $down) {
+            $method = if ($down) { 'PressKey' } else { 'ReleaseKey' }
+            $null = Invoke-VirtualMethod $keyboard $method @{ keyCode = [uint32]0xA0 }
+        }
+        return $true
+    } catch {
+        # Invalid state is transient while the VM resets. It cannot count as a
+        # held key or a stable desktop, and all other failures remain fatal.
+        if ($allowReset -and $_.Exception.Data['HyperVReturnValue'] -eq 32775) { return $false }
+        throw
+    }
+}
+
+function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess, [bool]$holdShift) {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $previousBoot = Invoke-Command -Session $session -ScriptBlock {
             (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
@@ -200,9 +224,11 @@ function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [psc
             $quiet = $null
             while ($timer.Elapsed.TotalMinutes -lt 8) {
                 if ($holdShift) {
-                    # The virtual keyboard can reset during reboot. Reassert the
-                    # held key until the new shell has settled; never send host input.
-                    $null = Invoke-VirtualMethod $keyboard PressKey @{ keyCode = [uint32]0xA0 }
+                    if (-not (Set-GuestShiftState $id $true $true)) {
+                        $quiet = $null
+                        Start-Sleep -Seconds 1
+                        continue
+                    }
                 }
                 if (-not $session -or $session.State -ne 'Opened') {
                     if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
@@ -402,7 +428,11 @@ function Get-VirtualComputer([guid]$id) {
 
 function Invoke-VirtualMethod($target, [string]$method, [hashtable]$arguments) {
     $result = Invoke-CimMethod -InputObject $target -MethodName $method -Arguments $arguments
-    if ($result.ReturnValue -ne 0) { throw "Hyper-V $method returned $($result.ReturnValue)." }
+    if ($result.ReturnValue -ne 0) {
+        $failure = [InvalidOperationException]::new("Hyper-V $method returned $($result.ReturnValue).")
+        $failure.Data['HyperVReturnValue'] = [uint32]$result.ReturnValue
+        throw $failure
+    }
     $result
 }
 
