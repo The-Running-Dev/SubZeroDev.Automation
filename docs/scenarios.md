@@ -42,6 +42,7 @@ An unknown top-level field is an error. Field names are case-sensitive.
 | `Assertions` | Required for `AssertState`; optional otherwise | Ordered read-only checks to run after the built-in action's exit code check and before its hook |
 | `AssertionWaitSeconds` | `0` | Time to poll for the state checks to pass, up to 120 seconds and less than the step timeout |
 | `FreshSignIn` | `false` | Restart the guest and sign the step's account in again before the step, even when its desktop is already up. Use it after a step changes something that applies at sign-in |
+| `HoldShiftAtSignIn` | `false` | Hold the fixture VM's left Shift key across fresh sign-in and release it on success or failure. Requires `FreshSignIn: true` and `ShellProcess: explorer.exe`. Intended for a replacement shell's Shift escape; the app hook must verify the actual escape log. The runner temporarily sets Winlogon's `IgnoreShiftOverride` for its disposable automatic sign-in, preserving the original value and registry type for cleanup. This setting's current Windows behavior must be qualified by the native run |
 | `ShellProcess` | `explorer.exe` | Process name that marks the account's desktop as ready. Set it when the app under test replaces the Windows shell, so the runner does not wait for Explorer |
 
 ### Actions
