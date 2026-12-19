@@ -427,25 +427,50 @@ try {
             param($Target,$Method,$Arguments)
             Assert ($Target -eq 'fixture-keyboard' -and $Arguments.keyCode -eq 0xA0) 'Input escaped the fixture keyboard or used the wrong key.'
             $script:shiftEvents.Add($Method)
+            if ($Method -eq 'IsKeyPressed') { return [pscustomobject]@{ keyState=$script:shiftDown } }
+            if ($Method -eq 'PressKey') { $script:shiftDown=$true }
             if ($Method -eq 'PressKey' -and $script:shiftCase -eq 'press-failed') { throw 'press failed after guest acceptance' }
+            if ($Method -eq 'ReleaseKey' -and $script:shiftCase -eq 'both-failed') { throw 'release failed' }
+            if ($Method -eq 'ReleaseKey') { $script:shiftDown=$false }
         }
         function Switch-GuestDesktopCore {
             param($Session,$Id,$Admin,$User,$Sid,$ShellProcess,$HoldShift,$Keyboard)
             $script:shiftEvents.Add('Core')
-            if ($script:shiftCase -eq 'core-failed') { throw 'fresh sign-in failed' }
+            if ($script:shiftCase -in 'core-failed','both-failed') { throw 'fresh sign-in failed' }
             'new-session'
         }
         $credential=[pscredential]::new('fixture',(ConvertTo-SecureString 'mock-only' -AsPlainText -Force))
-        foreach ($case in 'success','core-failed','press-failed') {
+        foreach ($case in 'success','core-failed','press-failed','both-failed') {
             $script:shiftCase=$case; $script:shiftEvents.Clear()
+            $script:shiftDown=$false
             $fault=$null
             try { $value=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid' 'explorer.exe' $true } catch { $fault=$_.Exception.Message }
-            Assert ($script:shiftEvents[0] -eq 'PressKey' -and $script:shiftEvents[-1] -eq 'ReleaseKey') "Shift was not released after $case."
+            Assert ($script:shiftEvents[0] -eq 'IsKeyPressed' -and $script:shiftEvents[-1] -eq 'ReleaseKey') "Shift was not released after $case."
             Assert (($case -eq 'success' -and $value -eq 'new-session' -and -not $fault) -or ($case -ne 'success' -and $fault)) 'Held-Shift handoff changed the result.'
+            if ($case -eq 'both-failed') { Assert ($fault -like 'fresh sign-in failed*release failed*') 'Cleanup hid the original failure.' }
         }
+        $script:shiftCase='success'; $script:shiftEvents.Clear(); $script:shiftDown=$true
+        $null=Set-GuestShiftState ([guid]::Empty) $true
+        Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed') 'An already held key was pressed again.'
+        $script:shiftEvents.Clear(); $script:shiftDown=$false
+        $null=Set-GuestShiftState ([guid]::Empty) $false
+        Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed') 'An already released key was released again.'
         $script:shiftCase='success'; $script:shiftEvents.Clear()
         $null=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid'
         Assert (($script:shiftEvents -join ',') -eq 'Core') 'An ordinary sign-in sent keyboard input.'
+    }
+
+    & {
+        function Get-VirtualComputer { param($Id) 'fixture-vm' }
+        function Get-CimAssociatedInstance { param($InputObject,$ResultClassName) 'fixture-keyboard' }
+        function Invoke-CimMethod { param($InputObject,$MethodName,$Arguments) [pscustomobject]@{ ReturnValue=$script:keyboardCode } }
+        $script:keyboardCode=32775
+        Assert (-not (Set-GuestShiftState ([guid]::Empty) $true $true)) 'A reset keyboard counted as held.'
+        $fault=try { Set-GuestShiftState ([guid]::Empty) $true; $null } catch { $_.Exception.Message }
+        Assert ($fault -eq 'Hyper-V IsKeyPressed returned 32775.') 'Initial keyboard failure was ignored.'
+        $script:keyboardCode=32769
+        $fault=try { Set-GuestShiftState ([guid]::Empty) $true $true; $null } catch { $_.Exception.Message }
+        Assert ($fault -eq 'Hyper-V IsKeyPressed returned 32769.') 'Access denial was treated as a reboot.'
     }
 
     & {
