@@ -111,7 +111,7 @@ try {
     }
     # Keep hashes of the host implementation with the per-run payload hashes.
     $hostHashes = [ordered]@{}
-    foreach ($name in 'Invoke-VmScenario.ps1','internal/Scenario.ps1','internal/HyperV.ps1','internal/Fixture.ps1','internal/Settings.ps1','internal/VmSettings.ps1') {
+    foreach ($name in 'Invoke-VmScenario.ps1','internal/Scenario.ps1','internal/HyperV.ps1','internal/SessionTransition.ps1','internal/Fixture.ps1','internal/Settings.ps1','internal/VmSettings.ps1') {
         $hostHashes[$name] = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $name)).Hash
     }
     $hostHashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'host-scripts.json')
@@ -144,6 +144,17 @@ try {
         $result = Invoke-ScenarioStep $session $vm.Id $guestRoot $directory $step $account $accounts.Administrator $desktop $AdminCredential $scenario.Variables
         $results.Add($result)
         if ($result.Status -ne 'Passed') { throw "Step '$($step.Id)' failed. See its result and evidence." }
+        if ($step.SessionEnd) {
+            . (Join-Path $PSScriptRoot 'internal/SessionTransition.ps1')
+            try {
+                $session = Complete-GuestSessionEnd $session $vm.Id $AdminCredential `
+                    "$guestRoot/output/$($step.Account)/$($step.Id)" (Join-Path $directory "host-evidence/$($step.Id)") `
+                    $step.SessionEnd $account.Sid
+            } catch {
+                $result.Status = 'Failed'; $result.FailureKind = 'SessionTransition'; $result.Error=$_.Exception.Message
+                throw
+            }
+        }
     }
 } catch {
     $failureKind = $phase
