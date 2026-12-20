@@ -1,0 +1,50 @@
+{
+  "SchemaVersion": 1,
+  "Name": "Read a service client's secret",
+  "LabelPrefix": "admin-",
+  "BaseUrl": "https://{label}.example.com",
+  "Open": { "Command": [ "./deploy/tofu.ps1", "identity-provider", "apply", "-var", "admin_route={label}" ] },
+  "Close": {
+    "Command": [ "./deploy/tofu.ps1", "identity-provider", "apply" ],
+    "Verify": { "Url": "{baseUrl}", "Attempts": 3, "DelaySeconds": 5 }
+  },
+  "Variables": {
+    "adminPassword": { "Command": [ "./deploy/tofu.ps1", "identity-provider", "output", "-raw", "admin_password" ] },
+    "smtpPassword": { "Env": "IDP_SMTP_PASSWORD", "File": "~/.subzerodev/smtp.key", "Prompt": "SMTP key" },
+    "varFile": { "Env": "PLATFORM_IDENTITY_PROVIDER_TFVARS", "Value": "~/.subzerodev/identity-provider.tfvars.json" }
+  },
+  "Environment": {
+    "KC_BASE_URL": "{baseUrl}",
+    "KC_BOOTSTRAP_ADMIN_PASSWORD": "{adminPassword}",
+    "IDP_SMTP_PASSWORD": "{smtpPassword}"
+  },
+  "Steps": [
+    { "Name": "Configure the realm", "Run": [ "npm", "run", "cli", "--", "configure", "--realm", "members" ], "WorkingDirectory": "workloads/identity-provider" },
+    {
+      "Name": "Get an admin token",
+      "Request": {
+        "Method": "POST",
+        "Url": "{baseUrl}/realms/master/protocol/openid-connect/token",
+        "Form": { "grant_type": "password", "client_id": "admin-cli", "username": "bootstrap-admin", "password": "{adminPassword}" },
+        "Save": { "Variable": "token", "Path": "access_token" }
+      }
+    },
+    {
+      "Name": "Find the client",
+      "Request": {
+        "Url": "{baseUrl}/admin/realms/members/clients?clientId=service-client",
+        "Headers": { "Authorization": "Bearer {token}" },
+        "Save": { "Variable": "clientId", "Path": "[0].id", "Secret": false }
+      }
+    },
+    {
+      "Name": "Read its secret",
+      "Request": {
+        "Url": "{baseUrl}/admin/realms/members/clients/{clientId}/client-secret",
+        "Headers": { "Authorization": "Bearer {token}" },
+        "Save": { "Variable": "clientSecret", "Path": "value" }
+      }
+    },
+    { "Name": "Put it in the var-file", "SetJson": { "Path": "{varFile}", "Key": "service_client_secret", "Value": "{clientSecret}" } }
+  ]
+}
