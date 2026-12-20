@@ -74,12 +74,19 @@ function Invoke-Bws([string]$Token, [string]$ServerUrl, [string[]]$Arguments) {
     $saved = @{ BWS_ACCESS_TOKEN = $env:BWS_ACCESS_TOKEN; BWS_SERVER_URL = $env:BWS_SERVER_URL }
     $env:BWS_ACCESS_TOKEN = $Token
     if ($ServerUrl) { $env:BWS_SERVER_URL = $ServerUrl.TrimEnd('/') }
+    # bws refuses an empty BWS_SERVER_URL as an invalid address, so an empty one means the default server.
+    elseif (-not $env:BWS_SERVER_URL) { [Environment]::SetEnvironmentVariable('BWS_SERVER_URL', [NullString]::Value, 'Process') }
     try {
         $output = & bws @Arguments --output json --color no 2> $null
         $code = $LASTEXITCODE
     }
     finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        # [NullString] removes a variable that was unset. A plain $null reaches .NET as '', which would leave
+        # an empty variable behind in the caller's shell, and bws refuses an empty BWS_SERVER_URL.
+        foreach ($name in $saved.Keys) {
+            $value = if ($null -eq $saved[$name]) { [NullString]::Value } else { $saved[$name] }
+            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        }
     }
     if ($code -ne 0) { throw "bws $($Arguments[0..1] -join ' ') failed (exit $code). Check the token, and that its machine account can read the project." }
     try { ($output -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate }

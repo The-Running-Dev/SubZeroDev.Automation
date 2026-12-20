@@ -66,6 +66,7 @@ Set-Content -LiteralPath (Join-Path $stubs 'bws.ps1') -Value @'
 $log = $env:STUB_LOG
 Add-Content -LiteralPath (Join-Path $log 'bws.txt') -Value "$($args -join ' ') token-ok=$($env:BWS_ACCESS_TOKEN -eq $env:STUB_TOKEN) server=$env:BWS_SERVER_URL"
 if ($env:BWS_ACCESS_TOKEN -ne $env:STUB_TOKEN) { [Console]::Error.WriteLine('invalid token'); exit 1 }
+if ($null -ne $env:BWS_SERVER_URL -and $env:BWS_SERVER_URL -eq '') { [Console]::Error.WriteLine("invalid value '' for '--server-url'"); exit 2 }
 if ($args[0] -eq 'project' -and $args[1] -eq 'list') { Get-Content -LiteralPath (Join-Path $log 'projects.json') -Raw; exit 0 }
 if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
     @(Get-Content -LiteralPath (Join-Path $log 'secrets.json') -Raw | ConvertFrom-Json | Where-Object projectId -eq $args[2]) | ConvertTo-Json -AsArray
@@ -201,6 +202,14 @@ try {
     Assert ($result.ExitCode -ne 0 -and -not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set*' } | Select-Object -Skip 1)) 'A refused token was stored without a manifest.'
     $result = Invoke-Script $case $token @('-Repository', $repository)
     Assert ($result.ExitCode -ne 0 -and $result.Output -match 'No secrets manifest') "A run without a manifest or -SetToken was not refused: $($result.Output)"
+    $checks++
+
+    # An empty BWS_SERVER_URL, which bws refuses, means the default server.
+    $case = New-Case $manifest $values
+    $env:BWS_SERVER_URL = ''
+    try { $result = Invoke-Script $case $token @('-Repository', $repository) }
+    finally { Remove-Item Env:BWS_SERVER_URL -ErrorAction Ignore }
+    Assert ($result.ExitCode -eq 0) "An empty BWS_SERVER_URL failed the run: $($result.Output)"
     $checks++
 
     # A token the store refuses, and a project the token cannot see, are refused without printing the token.
