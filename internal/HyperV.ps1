@@ -125,6 +125,21 @@ function Clear-GuestAutoLogon($session) {
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference = 'Stop'
         $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $properties = Get-ItemProperty $key
+        if ($properties.PSObject.Properties['AutomationStickyKeysBackup']) {
+            $saved = [Management.Automation.PSSerializer]::Deserialize($properties.AutomationStickyKeysBackup)
+            if ($saved.Exists) {
+                $null = New-ItemProperty $saved.Path Flags -Value $saved.Value -PropertyType $saved.Kind -Force
+            } else { Remove-ItemProperty $saved.Path Flags -ErrorAction SilentlyContinue }
+            Remove-ItemProperty $key AutomationStickyKeysBackup
+        }
+        if ($properties.PSObject.Properties['AutomationShiftOverrideBackup']) {
+            $saved = [Management.Automation.PSSerializer]::Deserialize($properties.AutomationShiftOverrideBackup)
+            if ($saved.Exists) {
+                $null = New-ItemProperty $key IgnoreShiftOverride -Value $saved.Value -PropertyType $saved.Kind -Force
+            } else { Remove-ItemProperty $key IgnoreShiftOverride -ErrorAction SilentlyContinue }
+            Remove-ItemProperty $key AutomationShiftOverrideBackup
+        }
         if ((Get-ItemProperty $key).PSObject.Properties['AutomationOwnsAutoLogon']) {
             Set-ItemProperty $key AutoAdminLogon '0'
             if ((Get-ItemProperty $key).PSObject.Properties['DefaultPassword']) {
@@ -135,15 +150,150 @@ function Clear-GuestAutoLogon($session) {
     }
 }
 
-function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe') {
+function Set-GuestShiftAccessibility($session, [string]$sid) {
+    Invoke-Command -Session $session -ArgumentList $sid -ScriptBlock {
+        param($sid)
+        $ErrorActionPreference = 'Stop'
+        if ($sid -notmatch '^S-1-5-21-[0-9-]+$') { throw 'Expected the disposable guest account SID.' }
+        $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        if ((Get-ItemProperty $key).PSObject.Properties['AutomationStickyKeysBackup']) { return }
+        $path = "Registry::HKEY_USERS\$sid\Control Panel\Accessibility\StickyKeys"
+        if (-not (Test-Path -LiteralPath $path)) { throw 'The guest accessibility profile must be loaded before holding Shift.' }
+        $exists = [bool](Get-ItemProperty $path).PSObject.Properties['Flags']
+        $saved = @{ Path=$path; Exists=$exists; Value=$null; Kind='String' }
+        $flags = 510 # Windows' disabled Sticky Keys default, with its shortcut enabled.
+        if ($exists) {
+            $registryKey = Get-Item $path
+            $saved.Value = $registryKey.GetValue('Flags', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $saved.Kind = $registryKey.GetValueKind('Flags').ToString()
+            $flags = [int]::Parse([string]$saved.Value, [Globalization.CultureInfo]::InvariantCulture)
+        }
+        # Preserve an accessibility feature that is already enabled. Otherwise
+        # suppress only its hotkey and confirmation while injecting key edges.
+        if (($flags -band 1) -ne 0) { return }
+        Set-ItemProperty $key AutomationStickyKeysBackup ([Management.Automation.PSSerializer]::Serialize($saved)) -Type String
+        Set-ItemProperty $path Flags ([string]($flags -band (-bnot 12))) -Type String
+    }
+}
+
+function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe', [bool]$holdShift = $false) {
+    $failure = $null
+    $refreshWorker = $null
+    try {
+        if ($holdShift) {
+            Set-GuestShiftAccessibility $session $sid
+            $null = Set-GuestShiftState $id $true
+            $refreshWorker = Start-GuestShiftRefresh $id
+        }
+        Switch-GuestDesktopCore $session $id $admin $user $sid $shellProcess $holdShift $refreshWorker
+    } catch {
+        $failure = $_
+        throw
+    } finally {
+        if ($holdShift) {
+            $cleanup = [Collections.Generic.List[string]]::new()
+            if ($refreshWorker) {
+                try { Stop-GuestShiftRefresh $refreshWorker }
+                catch { $cleanup.Add($_.Exception.Message) }
+            }
+            try { $null = Set-GuestShiftState $id $false }
+            catch { $cleanup.Add($_.Exception.Message) }
+            if ($cleanup.Count) {
+                $detail = $cleanup -join '; '
+                if ($failure) { throw [InvalidOperationException]::new("$($failure.Exception.Message) Shift cleanup also failed: $detail", $failure.Exception) }
+                throw "Shift cleanup failed: $detail"
+            }
+        }
+    }
+}
+
+function Start-GuestShiftRefresh([guid]$id) {
+    # PowerShell Direct and guest WMI can block while Windows starts. Keep
+    # sending fresh keyboard edges independently of those connections.
+    $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($name in 'Get-VirtualComputer','Invoke-VirtualMethod','Set-GuestShiftState') {
+        $state.Commands.Add([Management.Automation.Runspaces.SessionStateFunctionEntry]::new($name, (Get-Item "Function:$name").Definition))
+    }
+    $runspace = [runspacefactory]::CreateRunspace($state)
+    $pipeline = [powershell]::Create()
+    $stop = [Threading.ManualResetEventSlim]::new($false)
+    try {
+        $runspace.Open()
+        $pipeline.Runspace = $runspace
+        $null = $pipeline.AddScript({
+            param($id, $stop)
+            $ErrorActionPreference = 'Stop'
+            do {
+                $null = Set-GuestShiftState $id $true $true $true
+                # The guest's shortcut is temporarily suppressed: Windows can
+                # recognize five Shift presses even with these spaced edges.
+            } while (-not $stop.Wait(2000))
+        }).AddArgument($id).AddArgument($stop)
+        $pending = $pipeline.BeginInvoke()
+        [pscustomobject]@{ Pipeline=$pipeline; Runspace=$runspace; Stop=$stop; Pending=$pending }
+    } catch {
+        $pipeline.Dispose(); $runspace.Dispose(); $stop.Dispose()
+        throw
+    }
+}
+
+function Stop-GuestShiftRefresh($worker) {
+    try {
+        $worker.Stop.Set()
+        $null = $worker.Pipeline.EndInvoke($worker.Pending)
+        if ($worker.Pipeline.HadErrors) { throw $worker.Pipeline.Streams.Error[0] }
+    } finally {
+        $worker.Pipeline.Dispose(); $worker.Runspace.Dispose(); $worker.Stop.Dispose()
+    }
+}
+
+function Set-GuestShiftState([guid]$id, [bool]$down, [bool]$allowReset = $false, [bool]$refresh = $false) {
+    try {
+        # Reacquire after reboot; never reuse an instance from the previous boot.
+        $keyboard = Get-CimAssociatedInstance -InputObject (Get-VirtualComputer $id) -ResultClassName Msvm_Keyboard
+        $state = Invoke-VirtualMethod $keyboard IsKeyPressed @{ keyCode = [uint32]0xA0 }
+        # Windows resets keyboard state during boot independently of Hyper-V's
+        # IsKeyPressed state. A new edge is needed even when the host still
+        # reports Shift held. Ordinary sign-ins never take this input path.
+        if ($refresh -and $down -and [bool]$state.keyState) {
+            $null = Invoke-VirtualMethod $keyboard ReleaseKey @{ keyCode = [uint32]0xA0 }
+        }
+        if (($refresh -and $down) -or [bool]$state.keyState -ne $down) {
+            $method = if ($down) { 'PressKey' } else { 'ReleaseKey' }
+            $null = Invoke-VirtualMethod $keyboard $method @{ keyCode = [uint32]0xA0 }
+        }
+        return $true
+    } catch {
+        # Invalid state is transient while the VM resets. It cannot count as a
+        # held key or a stable desktop, and all other failures remain fatal.
+        if ($allowReset -and $_.Exception.Data['HyperVReturnValue'] -eq 32775) { return $false }
+        throw
+    }
+}
+
+function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess, [bool]$holdShift, $refreshWorker = $null) {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $previousBoot = Invoke-Command -Session $session -ScriptBlock {
             (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
         }
-        Invoke-Command -Session $session -ArgumentList $user.UserName,$user.Password -ScriptBlock {
-            param($name,$secret)
+        Invoke-Command -Session $session -ArgumentList $user.UserName,$user.Password,$holdShift -ScriptBlock {
+            param($name,$secret,$holdShift)
             $ErrorActionPreference = 'Stop'
             $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            if ($holdShift) {
+                $properties = Get-ItemProperty $key
+                if (-not $properties.PSObject.Properties['AutomationShiftOverrideBackup']) {
+                    $exists = [bool]$properties.PSObject.Properties['IgnoreShiftOverride']
+                    $saved = @{ Exists=$exists; Value=$null; Kind='String' }
+                    if ($exists) {
+                        $registryKey = Get-Item $key
+                        $saved.Value = $registryKey.GetValue('IgnoreShiftOverride', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                        $saved.Kind = $registryKey.GetValueKind('IgnoreShiftOverride').ToString()
+                    }
+                    Set-ItemProperty $key AutomationShiftOverrideBackup ([Management.Automation.PSSerializer]::Serialize($saved)) -Type String
+                }
+                Set-ItemProperty $key IgnoreShiftOverride '1' -Type String
+            }
             Set-ItemProperty $key AutomationOwnsAutoLogon 1 -Type DWord
             Set-ItemProperty $key DefaultUserName $name
             Set-ItemProperty $key DefaultDomainName $env:COMPUTERNAME
@@ -162,6 +312,12 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
             $lastError = $null
             $quiet = $null
             while ($timer.Elapsed.TotalMinutes -lt 8) {
+                if ($refreshWorker -and $refreshWorker.Pending.IsCompleted) {
+                    # Propagate input failure rather than waiting eight minutes
+                    # and misreporting a keyboard failure as a desktop timeout.
+                    if ($refreshWorker.Pipeline.Streams.Error.Count) { throw $refreshWorker.Pipeline.Streams.Error[0] }
+                    throw 'The Shift refresh worker stopped before sign-in completed.'
+                }
                 if (-not $session -or $session.State -ne 'Opened') {
                     if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
                     $session = Open-GuestSession $id $admin
@@ -360,7 +516,11 @@ function Get-VirtualComputer([guid]$id) {
 
 function Invoke-VirtualMethod($target, [string]$method, [hashtable]$arguments) {
     $result = Invoke-CimMethod -InputObject $target -MethodName $method -Arguments $arguments
-    if ($result.ReturnValue -ne 0) { throw "Hyper-V $method returned $($result.ReturnValue)." }
+    if ($result.ReturnValue -ne 0) {
+        $failure = [InvalidOperationException]::new("Hyper-V $method returned $($result.ReturnValue).")
+        $failure.Data['HyperVReturnValue'] = [uint32]$result.ReturnValue
+        throw $failure
+    }
     $result
 }
 
@@ -642,6 +802,12 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
         $result.FailureKind = $null
     } catch {
         $result.Error = $_.Exception.Message
+        $result.ErrorDetail = [ordered]@{
+            ExceptionType = $_.Exception.GetType().FullName
+            FullyQualifiedErrorId = $_.FullyQualifiedErrorId
+            ScriptStackTrace = $_.ScriptStackTrace
+            PositionMessage = $_.InvocationInfo.PositionMessage
+        }
         try { Save-VirtualScreen $virtual (Join-Path $hostEvidence 'failure.png') }
         catch { $result.ScreenshotError = $_.Exception.Message }
     } finally {

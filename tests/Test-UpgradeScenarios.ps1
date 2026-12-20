@@ -11,7 +11,7 @@ function Assert($condition, [string]$message) {
 }
 
 $folders = @(Get-ChildItem -LiteralPath $upgrades -Directory)
-Assert ($folders.Count -ge 4) "Expected at least 4 upgrade scenario folders, found $($folders.Count)."
+Assert ($folders.Count -ge 5) "Expected at least 5 upgrade scenario folders, found $($folders.Count)."
 foreach ($folder in $folders) {
     $name = $folder.Name
     $path = Join-Path $folder.FullName 'upgrade.json'
@@ -22,7 +22,10 @@ foreach ($folder in $folders) {
     Assert ($scenario.SchemaVersion -eq 1) "${name}: SchemaVersion must be 1."
 
     $ids = @($scenario.Steps | ForEach-Object { $_.Id })
-    Assert (($ids -join ',') -match '^install-previous,.*apply-candidate,.*start-updated') "${name}: unexpected steps $($ids -join ', ')."
+    # An app updated with ApplyUpdate ends with start-updated-app; the updater probe updates itself in self-update.
+    $apply = @($scenario.Steps | Where-Object Action -eq 'ApplyUpdate')
+    $stepPattern = if ($apply.Count) { '^install-previous,.*apply-candidate,.*start-updated' } else { '^install-previous,.*self-update$' }
+    Assert (($ids -join ',') -match $stepPattern) "${name}: unexpected steps $($ids -join ', ')."
     Assert (@($ids | Select-Object -Unique).Count -eq $ids.Count) "${name}: step IDs are not unique."
     foreach ($step in $scenario.Steps) {
         Assert ($step.Account -eq 'Standard') "${name}/$($step.Id): upgrade steps run as the standard account."
@@ -40,12 +43,13 @@ foreach ($folder in $folders) {
     Assert ($previousVersion -and $candidateVersion -and $previousVersion -ne $candidateVersion) "${name}: the versions must be set and differ."
     Assert ($scenario.Packages.previous -like "*$previousVersion*") "${name}: the previous package is not version $previousVersion."
     Assert ($scenario.Packages.candidate -like "*$candidateVersion*") "${name}: the candidate package is not version $candidateVersion."
-    $apply = @($scenario.Steps | Where-Object Action -eq 'ApplyUpdate')
-    Assert ($apply.Count -eq 1) "${name}: expected one ApplyUpdate step."
-    Assert ($apply[0].ExpectedVersion -eq $candidateVersion) "${name}: ApplyUpdate expects $($apply[0].ExpectedVersion), not $candidateVersion."
-    Assert ($apply[0].Package -eq 'candidate') "${name}: ApplyUpdate must use the candidate package."
-    Assert (@($apply[0].PreservedFiles).Count -ge 1) "${name}: ApplyUpdate keeps no preserved file."
-    Assert ($apply[0].InstallRoot -like '%LOCALAPPDATA%\*') "${name}: the install root must be under %LOCALAPPDATA%."
+    if ($apply.Count) {
+        Assert ($apply.Count -eq 1) "${name}: expected one ApplyUpdate step."
+        Assert ($apply[0].ExpectedVersion -eq $candidateVersion) "${name}: ApplyUpdate expects $($apply[0].ExpectedVersion), not $candidateVersion."
+        Assert ($apply[0].Package -eq 'candidate') "${name}: ApplyUpdate must use the candidate package."
+        Assert (@($apply[0].PreservedFiles).Count -ge 1) "${name}: ApplyUpdate keeps no preserved file."
+        Assert ($apply[0].InstallRoot -like '%LOCALAPPDATA%\*') "${name}: the install root must be under %LOCALAPPDATA%."
+    }
 
     # Guest hooks run alone in Windows PowerShell 5.1: ASCII, no byte order mark, no parse errors.
     foreach ($hook in Get-ChildItem -LiteralPath (Join-Path $folder.FullName 'hooks') -Filter *.ps1) {

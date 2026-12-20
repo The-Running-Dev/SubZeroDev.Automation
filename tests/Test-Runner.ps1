@@ -5,6 +5,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'internal/Scenario.ps1')
 . (Join-Path $root 'internal/HyperV.ps1')
 . (Join-Path $root 'internal/Unattend.ps1')
+& (Join-Path $PSScriptRoot 'Test-SessionTransition.ps1')
 
 function Assert($condition, [string]$message) {
     if (-not $condition) { throw $message }
@@ -327,17 +328,223 @@ try {
     Assert ("$fault" -like '*Credential as its first prompt answer*') 'An elevated standard step without a credentials prompt was accepted.'
 
     Assert (-not $fromJson.Steps[0].FreshSignIn -and $fromJson.Steps[0].ShellProcess -eq 'explorer.exe') 'Sign-in defaults were not applied.'
+    & {
+        # Execute the real guest registration block, stopping before any restart.
+        function Invoke-Command {
+            param($Session,$ArgumentList,$ScriptBlock)
+            if ($ArgumentList) { & $ScriptBlock @ArgumentList } else { 'old-boot' }
+        }
+        function Get-ItemProperty { param($Path) [pscustomobject]$script:shiftRegistry }
+        function Get-Item {
+            param($Path)
+            $key=[pscustomobject]@{}
+            $key | Add-Member ScriptMethod GetValue {
+                param($Name,$Default,$Options)
+                Assert ($Options -eq [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) 'Expandable registry backup did not request raw text.'
+                '%SystemRoot%\original-shift'
+            }
+            $key | Add-Member ScriptMethod GetValueKind { param($Name) [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            $key
+        }
+        function Set-ItemProperty { param($Path,$Name,$Value,$Type) $script:shiftRegistry[$Name]=$Value }
+        function shutdown.exe { throw 'mock: stop before reboot' }
+        $script:shiftRegistry=@{ IgnoreShiftOverride='expanded-provider-value' }
+        $credential=[pscredential]::new('fixture', (ConvertTo-SecureString 'mock-only' -AsPlainText -Force))
+        $fault=try { Switch-GuestDesktopCore 'mock-session' ([guid]::Empty) $credential $credential 'mock-sid' 'explorer.exe' $true 'mock-keyboard'; $null } catch { $_.Exception.Message }
+        Assert ($fault -eq 'mock: stop before reboot') "Guest registration did not reach the mocked restart: $fault"
+        $saved=[Management.Automation.PSSerializer]::Deserialize($script:shiftRegistry.AutomationShiftOverrideBackup)
+        Assert ($saved.Exists -and $saved.Kind -eq 'ExpandString' -and $saved.Value -ceq '%SystemRoot%\original-shift') 'Raw expandable Shift override was not backed up exactly.'
+    }
+    & {
+        function Invoke-Command { param($Session,$ScriptBlock) & $ScriptBlock }
+        function Get-ItemProperty { param($Path) [pscustomobject]$script:shiftRegistry }
+        function Set-ItemProperty { param($Path,$Name,$Value) $script:shiftRegistry[$Name]=$Value }
+        function Remove-ItemProperty { param($Path,$Name,$ErrorAction) $script:shiftRegistry.Remove($Name) }
+        function New-ItemProperty { param($Path,$Name,$Value,$PropertyType,[switch]$Force) $script:shiftRegistry[$Name]=$Value; $script:restoredKind=$PropertyType }
+        foreach ($saved in @(@{ Exists=$true; Value=17; Kind='DWord' }, @{ Exists=$true; Value='%SystemRoot%\original-shift'; Kind='ExpandString' }, @{ Exists=$false; Value=$null; Kind='String' })) {
+            $script:shiftRegistry=@{ AutomationShiftOverrideBackup=[Management.Automation.PSSerializer]::Serialize($saved); IgnoreShiftOverride='1'; AutomationOwnsAutoLogon=1; AutoAdminLogon='1'; DefaultPassword='mock-only' }
+            Clear-GuestAutoLogon 'mock-session'
+            Assert (-not $script:shiftRegistry.ContainsKey('AutomationShiftOverrideBackup') -and -not $script:shiftRegistry.ContainsKey('DefaultPassword') -and $script:shiftRegistry.AutoAdminLogon -eq '0') 'Temporary sign-in state survived cleanup.'
+            if ($saved.Exists) { Assert ($script:shiftRegistry.IgnoreShiftOverride -ceq $saved.Value -and $script:restoredKind -eq $saved.Kind) 'Original Shift override raw value/type was not restored.' }
+            else { Assert (-not $script:shiftRegistry.ContainsKey('IgnoreShiftOverride')) 'Originally absent Shift override was not removed.' }
+        }
+    }
     $example.Steps[0].FreshSignIn = $true
     $example.Steps[0].ShellProcess = 'My.Shell.exe'
     $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
     $custom = Read-Scenario $jsonPath
     Assert ($custom.Steps[0].FreshSignIn -and $custom.Steps[0].ShellProcess -eq 'My.Shell.exe') 'Sign-in options were not loaded.'
+    Assert (-not $custom.Steps[0].HoldShiftAtSignIn) 'Shift was not opt-in.'
+    $example.Steps[0].HoldShiftAtSignIn = $true
+    $example.Steps[0].ShellProcess = 'explorer.exe'
+    $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+    Assert ((Read-Scenario $jsonPath).Steps[0].HoldShiftAtSignIn) 'Held Shift was not loaded.'
+    foreach ($case in @(@{ FreshSignIn=$false; ShellProcess='explorer.exe'; HoldShiftAtSignIn=$true }, @{ FreshSignIn=$true; ShellProcess='Other.exe'; HoldShiftAtSignIn=$true }, @{ FreshSignIn=$true; ShellProcess='explorer.exe'; HoldShiftAtSignIn='yes' })) {
+        foreach ($field in $case.Keys) { $example.Steps[0][$field]=$case[$field] }
+        $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+        $fault = try { Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
+        Assert ("$fault" -like '*HoldShiftAtSignIn in*') 'An unsafe or malformed held-Shift scenario was accepted.'
+    }
+    $example.Steps[0].Remove('HoldShiftAtSignIn')
+    $example.Steps[0].FreshSignIn = $true
+    $example.Steps[0].ShellProcess = 'explorer.exe'
+    foreach ($transition in 'SignOut','Restart','Shutdown','Bogus',42) {
+        $example.Steps[0].SessionEnd = $transition
+        $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+        $loaded=$null
+        $fault=try { $loaded=Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
+        if ($transition -in 'SignOut','Restart','Shutdown') {
+            Assert (-not $fault -and $loaded.Steps[0].SessionEnd -eq $transition) 'Session transition was not loaded.'
+        } else { Assert ("$fault" -like '*SessionEnd in*') 'Invalid session transition was accepted.' }
+    }
+    $example.Steps[0].Remove('SessionEnd')
+    foreach ($case in @(@{Integrity='Elevated';Action='Script'}, @{Integrity='Limited';Action='UninstallMsi'})) {
+        $example.Steps[0].SessionEnd='SignOut'
+        $example.Steps[0].Integrity=$case.Integrity
+        $example.Steps[0].Action=$case.Action
+        $example.Steps[0].ProductCode='{11111111-1111-1111-1111-111111111111}'
+        $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
+        $fault=try { Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
+        Assert ("$fault" -like '*SessionEnd in*') 'An unsafe session transition combination was accepted.'
+    }
+    $example.Steps[0].Remove('SessionEnd')
+    $example.Steps[0].Integrity='Limited'
+    $example.Steps[0].Action='Script'
+    $example.Steps[0].Remove('ProductCode')
     foreach ($case in @{ FreshSignIn = 'yes' }, @{ ShellProcess = "a.exe' OR Name LIKE '%" }) {
         $example.Steps[0].FreshSignIn = $case['FreshSignIn'] ?? $true
         $example.Steps[0].ShellProcess = $case['ShellProcess'] ?? 'My.Shell.exe'
         $example | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $jsonPath
         $fault = try { Read-Scenario $jsonPath; $null } catch { $_.Exception.Message }
         Assert ("$fault" -like "*$($case.Keys) in*") "An invalid $($case.Keys) was accepted."
+    }
+
+    & {
+        # Execute the real guest accessibility block. Repeated Hyper-V key
+        # edges must not open Sticky Keys or change the user's saved setting.
+        function Invoke-Command { param($Session,[object[]]$ArgumentList,$ScriptBlock) & $ScriptBlock @ArgumentList }
+        function Test-Path { param($LiteralPath) $true }
+        function Get-ItemProperty { param($Path) [pscustomobject]$script:accessRegistry[$Path] }
+        function Get-Item {
+            param($Path)
+            $key=[pscustomobject]@{ Path=$Path }
+            $key | Add-Member ScriptMethod GetValue { param($Name,$Default,$Options) $script:accessRegistry[$this.Path][$Name] }
+            $key | Add-Member ScriptMethod GetValueKind { param($Name) [Microsoft.Win32.RegistryValueKind]$script:accessKind }
+            $key
+        }
+        function Set-ItemProperty { param($Path,$Name,$Value,$Type) $script:accessRegistry[$Path][$Name]=$Value }
+        function New-ItemProperty { param($Path,$Name,$Value,$PropertyType,[switch]$Force) $script:accessRegistry[$Path][$Name]=$Value; $script:accessRestoredKind=$PropertyType }
+        function Remove-ItemProperty { param($Path,$Name,$ErrorAction) $script:accessRegistry[$Path].Remove($Name) }
+        $winlogon='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $access='Registry::HKEY_USERS\S-1-5-21-1\Control Panel\Accessibility\StickyKeys'
+        foreach ($case in @(@{ Exists=$true; Value='510'; Kind='String' }, @{ Exists=$true; Value=510; Kind='DWord' }, @{ Exists=$false; Value=$null; Kind='String' })) {
+            $script:accessRegistry=@{ $winlogon=@{}; $access=@{} }; $script:accessKind=$case.Kind
+            if ($case.Exists) { $script:accessRegistry[$access].Flags=$case.Value }
+            Set-GuestShiftAccessibility 'mock' 'S-1-5-21-1'
+            Assert ([int]$script:accessRegistry[$access].Flags -eq (510 -band (-bnot 12))) 'Sticky Keys hotkey/confirmation remained enabled.'
+            Set-GuestShiftAccessibility 'mock' 'S-1-5-21-1'
+            Clear-GuestAutoLogon 'mock'
+            if ($case.Exists) { Assert ($script:accessRegistry[$access].Flags -ceq $case.Value -and $script:accessRestoredKind -eq $case.Kind) 'Accessibility value/type was not restored exactly.' }
+            else { Assert (-not $script:accessRegistry[$access].ContainsKey('Flags')) 'Originally absent accessibility setting survived cleanup.' }
+            Assert (-not $script:accessRegistry[$winlogon].ContainsKey('AutomationStickyKeysBackup')) 'Accessibility backup survived successful restoration.'
+        }
+        $script:accessRegistry=@{ $winlogon=@{}; $access=@{Flags='511'} }
+        Set-GuestShiftAccessibility 'mock' 'S-1-5-21-1'
+        Assert ($script:accessRegistry[$access].Flags -ceq '511' -and -not $script:accessRegistry[$winlogon].Count) 'An enabled accessibility feature was changed.'
+    }
+    & {
+        $script:shiftEvents=[Collections.Generic.List[string]]::new()
+        function Set-GuestShiftAccessibility { param($Session,$Sid) }
+        function Start-GuestShiftRefresh { param($Id) 'fixture-worker' }
+        function Stop-GuestShiftRefresh {
+            param($Worker)
+            Assert ($Worker -eq 'fixture-worker') 'Wrong Shift worker stopped.'
+            if ($script:shiftCase -in 'worker-failed','all-failed') { throw 'refresh failed' }
+        }
+        function Get-VirtualComputer { param($Id) 'fixture-vm' }
+        function Get-CimAssociatedInstance { param($InputObject,$ResultClassName) 'fixture-keyboard' }
+        function Invoke-VirtualMethod {
+            param($Target,$Method,$Arguments)
+            Assert ($Target -eq 'fixture-keyboard' -and $Arguments.keyCode -eq 0xA0) 'Input escaped the fixture keyboard or used the wrong key.'
+            $script:shiftEvents.Add($Method)
+            if ($Method -eq 'IsKeyPressed') { return [pscustomobject]@{ keyState=$script:shiftDown } }
+            if ($Method -eq 'PressKey') { $script:shiftDown=$true }
+            if ($Method -eq 'PressKey' -and $script:shiftCase -eq 'press-failed') { throw 'press failed after guest acceptance' }
+            if ($Method -eq 'ReleaseKey' -and $script:shiftCase -in 'both-failed','all-failed') { throw 'release failed' }
+            if ($Method -eq 'ReleaseKey') { $script:shiftDown=$false }
+        }
+        function Switch-GuestDesktopCore {
+            param($Session,$Id,$Admin,$User,$Sid,$ShellProcess,$HoldShift,$Keyboard)
+            $script:shiftEvents.Add('Core')
+            if ($script:shiftCase -in 'core-failed','both-failed','all-failed') { throw 'fresh sign-in failed' }
+            'new-session'
+        }
+        $credential=[pscredential]::new('fixture',(ConvertTo-SecureString 'mock-only' -AsPlainText -Force))
+        foreach ($case in 'success','core-failed','press-failed','both-failed','worker-failed','all-failed') {
+            $script:shiftCase=$case; $script:shiftEvents.Clear()
+            $script:shiftDown=$false
+            $fault=$null
+            try { $value=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid' 'explorer.exe' $true } catch { $fault=$_.Exception.Message }
+            Assert ($script:shiftEvents[0] -eq 'IsKeyPressed' -and $script:shiftEvents[-1] -eq 'ReleaseKey') "Shift was not released after $case."
+            Assert (($case -eq 'success' -and $value -eq 'new-session' -and -not $fault) -or ($case -ne 'success' -and $fault)) 'Held-Shift handoff changed the result.'
+            if ($case -eq 'both-failed') { Assert ($fault -like 'fresh sign-in failed*release failed*') 'Cleanup hid the original failure.' }
+            if ($case -eq 'worker-failed') { Assert ($fault -like '*refresh failed*') 'A failed refresh worker was accepted.' }
+            if ($case -eq 'all-failed') { Assert ($fault -like 'fresh sign-in failed*refresh failed*release failed*') 'Worker cleanup hid the original failure or skipped key release.' }
+        }
+        $script:shiftCase='success'; $script:shiftEvents.Clear(); $script:shiftDown=$true
+        $null=Set-GuestShiftState ([guid]::Empty) $true
+        Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed') 'An already held key was pressed again.'
+        # Hyper-V can retain its held-key state while Windows clears keyboard
+        # state during reboot. The boot poll must deliver a new physical edge.
+        $script:shiftEvents.Clear(); $script:shiftDown=$true
+        $null=Set-GuestShiftState ([guid]::Empty) $true $true $true
+        Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed,ReleaseKey,PressKey') 'A stale held key was not refreshed after reboot.'
+        $script:shiftEvents.Clear(); $script:shiftDown=$false
+        $null=Set-GuestShiftState ([guid]::Empty) $false
+        Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed') 'An already released key was released again.'
+        $script:shiftCase='success'; $script:shiftEvents.Clear()
+        $null=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid'
+        Assert (($script:shiftEvents -join ',') -eq 'Core') 'An ordinary sign-in sent keyboard input.'
+    }
+
+    & {
+        # A PowerShell Direct connection can block across boot. Keyboard input
+        # must continue independently before Guardian makes its one-shot check.
+        $trace = Join-Path $scratch 'shift-during-connect.txt'
+        function Set-GuestShiftAccessibility { param($Session,$Sid) }
+        $literal = $trace.Replace("'", "''")
+        $mock = @"
+param([guid]`$Id,[bool]`$Down,[bool]`$AllowReset=`$false,[bool]`$Refresh=`$false)
+if (`$Refresh -and `$Down) { [IO.File]::AppendAllText('$literal', "refresh``n") }
+return `$true
+"@
+        Set-Item Function:local:Set-GuestShiftState ([scriptblock]::Create($mock))
+        function Switch-GuestDesktopCore {
+            param($Session,$Id,$Admin,$User,$Sid,$ShellProcess,$HoldShift,$RefreshWorker)
+            Start-Sleep -Seconds 5
+            $count = if (Test-Path -LiteralPath $trace) { @(Get-Content -LiteralPath $trace).Count } else { 0 }
+            Assert ($count -ge 2) 'Shift refresh stopped while the guest connection was blocked.'
+            'connected'
+        }
+        $credential=[pscredential]::new('fixture',(ConvertTo-SecureString 'mock-only' -AsPlainText -Force))
+        $value=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid' 'explorer.exe' $true
+        Assert ($value -eq 'connected') 'Concurrent Shift refresh changed the guest session result.'
+        $length=(Get-Item -LiteralPath $trace).Length
+        Start-Sleep -Milliseconds 2200
+        Assert ((Get-Item -LiteralPath $trace).Length -eq $length) 'Shift refresh continued after cleanup.'
+    }
+
+    & {
+        function Get-VirtualComputer { param($Id) 'fixture-vm' }
+        function Get-CimAssociatedInstance { param($InputObject,$ResultClassName) 'fixture-keyboard' }
+        function Invoke-CimMethod { param($InputObject,$MethodName,$Arguments) [pscustomobject]@{ ReturnValue=$script:keyboardCode } }
+        $script:keyboardCode=32775
+        Assert (-not (Set-GuestShiftState ([guid]::Empty) $true $true)) 'A reset keyboard counted as held.'
+        $fault=try { Set-GuestShiftState ([guid]::Empty) $true; $null } catch { $_.Exception.Message }
+        Assert ($fault -eq 'Hyper-V IsKeyPressed returned 32775.') 'Initial keyboard failure was ignored.'
+        $script:keyboardCode=32769
+        $fault=try { Set-GuestShiftState ([guid]::Empty) $true $true; $null } catch { $_.Exception.Message }
+        Assert ($fault -eq 'Hyper-V IsKeyPressed returned 32769.') 'Access denial was treated as a reboot.'
     }
 
     & {
@@ -438,6 +645,7 @@ try {
         if ($script:testMode -eq 'stalled-broken') { throw 'The session is broken.' }
     }
     function Get-GuestStepState {
+        if ($script:testMode -eq 'state-failed') { throw [IO.FileNotFoundException]::new('The system cannot find the file specified.') }
         $script:poll++
         $prompt = switch ($script:testMode) {
             'extra' { if ($script:poll -le 2) { 'a' } elseif ($script:poll -le 4) { 'b' } }
@@ -460,7 +668,7 @@ try {
         Id = 'test'; Script = $null; Account = 'Administrator'; Integrity = 'Limited'; WizardButtons = @()
         LaunchSearch = $null; TimeoutSeconds = 5; PromptWaitSeconds = 0; PromptAnswers = @('Yes')
     }
-    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','stalled-broken','passed') {
+    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','stalled-broken','state-failed','passed') {
         $script:testMode = $case
         $script:poll = 0
         $script:opens = 0; $script:escapes = 0; $script:typed = 0; $script:entered = $false
@@ -479,6 +687,9 @@ try {
             Assert ($result.Status -eq 'Failed') "The $case step incorrectly passed."
         }
         if ($case -eq 'missing') { Assert ($result.Error -like '*Expected 1 prompts, observed 0*') 'Missing prompt was misreported.' }
+        if ($case -eq 'state-failed') {
+            Assert ($result.PSObject.Properties['ErrorDetail'] -and $result.ErrorDetail.ExceptionType -eq 'System.IO.FileNotFoundException' -and $result.ErrorDetail.ScriptStackTrace -like '*Get-GuestStepState*') 'Infrastructure failure lost its type and failing operation.'
+        }
         if ($case -eq 'unexpected') { Assert (($script:sent -join ',') -eq 'Cancel') 'Unexpected prompt did not get Cancel.' }
         if ($case -eq 'extra') { Assert (($script:sent -join ',') -eq 'Yes,Cancel') 'The runner repeated a positive answer.' }
         if ($case -eq 'msi-failed') { Assert ($result.Error -like '*MSI exit 1603*') 'MSI failure was not reported.' }

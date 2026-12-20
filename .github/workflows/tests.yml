@@ -47,6 +47,12 @@ jobs:
       - name: Release App checks
         shell: pwsh
         run: ./tests/Test-ReleaseApp.ps1
+      - name: Settings deploy checks
+        shell: pwsh
+        run: ./tests/Test-SettingsDeploy.ps1
+      - name: Admin session checks
+        shell: pwsh
+        run: ./tests/Test-AdminSession.ps1
       - name: Publish repository tree checks
         shell: pwsh
         run: ./tests/Test-PublishRepositoryTree.ps1
@@ -59,3 +65,6 @@ jobs:
       - name: Upgrade scenario checks
         shell: pwsh
         run: ./tests/Test-UpgradeScenarios.ps1
+      - name: Docs template sync checks
+        shell: pwsh
+        run: ./tests/Test-DocsTemplateSync.ps1
