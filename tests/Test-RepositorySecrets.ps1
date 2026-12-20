@@ -213,6 +213,7 @@ try {
             @{ Change = { param($m) $m['Secrets'][0]['Name'] = 'BWS_ACCESS_TOKEN' }; Error = "the store's own token" }
             @{ Change = { param($m) $m['Store'].Remove('Project') }; Error = 'Store.Project names the Bitwarden project' }
             @{ Change = { param($m) $m['Store']['ServerUrl'] = 'http://vault.example' }; Error = 'must be an https:// address' }
+            @{ Change = { param($m) $m['Store']['Prefix'] = 'sample' }; Error = 'Store.Prefix must be upper case' }
         )) {
         $copy = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable
         & $bad.Change $copy
@@ -227,6 +228,23 @@ try {
     $result = Invoke-Script $case $token @('-Repository', $repository)
     Assert ($result.ExitCode -eq 0) "ServerUrl failed: $($result.Output)"
     Assert (-not ((Get-Call $case 'bws') | Where-Object { $_ -notmatch 'server=https://vault.bitwarden.eu$' })) 'ServerUrl did not reach bws.'
+    $checks++
+
+    # A shared project: only keys with this repository's prefix are read, under the manifest's names.
+    $copy = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable
+    $copy['Store']['Prefix'] = 'SAMPLE_'
+    $shared = [ordered]@{ OTHER_DEPLOY_KEY = 'made-up-other-app' }
+    foreach ($name in $values.Keys) { $shared["SAMPLE_$name"] = $values[$name] }
+    $case = New-Case $copy $shared
+    $result = Invoke-Script $case $token @('-Repository', $repository)
+    Assert ($result.ExitCode -eq 0) "The prefixed run failed: $($result.Output)"
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $values['DEPLOY_KEY']) 'A prefixed secret was not copied under its manifest name.'
+    Assert ($result.Output -notmatch 'OTHER_DEPLOY_KEY') "Another repository's secret was reported: $($result.Output)"
+    Assert-NoValueShown $result $case ($shown + 'made-up-other-app')
+    $shared.Remove('SAMPLE_STACK_PASSWORD')
+    $case = New-Case $copy $shared
+    $result = Invoke-Script $case $token @('-Repository', $repository)
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'SAMPLE_STACK_PASSWORD: Generated once') "A missing prefixed secret was not named with its prefix: $($result.Output)"
     $checks++
 }
 finally {

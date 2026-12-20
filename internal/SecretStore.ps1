@@ -5,7 +5,7 @@
 . (Join-Path $PSScriptRoot 'Settings.ps1')
 
 $secretManifestFields = @('SchemaVersion', 'Store', 'Workflow', 'Secrets')
-$secretStoreFields = @('Project', 'ServerUrl', 'TokenSecret', 'Environment')
+$secretStoreFields = @('Project', 'Prefix', 'ServerUrl', 'TokenSecret', 'Environment')
 $secretEntryFields = @('Name', 'Target', 'Required', 'Origin')
 $secretTargets = @('Stack', 'Environment', 'Repository')
 
@@ -19,6 +19,9 @@ function Read-SecretManifest([string]$Path) {
     Assert-KnownField $store $secretStoreFields "$Path Store"
     $project = Get-Setting $store 'Project' "$Path Store"
     if (-not $project) { throw "${Path}: Store.Project names the Bitwarden project, and is required." }
+    # Several repositories can share one project: each keeps its secrets under its own prefix there.
+    $prefix = (Get-Setting $store 'Prefix' "$Path Store") ?? ''
+    if ($prefix -and $prefix -cnotmatch '^[A-Z][A-Z0-9_]*_$') { throw "${Path}: Store.Prefix must be upper case letters, digits and underscores, ending in _, such as ADVENTURES_." }
     $serverUrl = Get-Setting $store 'ServerUrl' "$Path Store"
     if ($serverUrl -and $serverUrl -notmatch '^https://[^\s/]+/?$') { throw "${Path}: Store.ServerUrl must be an https:// address with no path, such as https://vault.bitwarden.eu." }
     $tokenSecret = (Get-Setting $store 'TokenSecret' "$Path Store") ?? 'BWS_ACCESS_TOKEN'
@@ -56,6 +59,7 @@ function Read-SecretManifest([string]$Path) {
 
     [pscustomobject]@{
         Project     = $project
+        Prefix      = $prefix
         ServerUrl   = $serverUrl
         TokenSecret = $tokenSecret
         Environment = $environment
@@ -82,7 +86,9 @@ function Invoke-Bws([string]$Token, [string]$ServerUrl, [string[]]$Arguments) {
     catch { throw "bws $($Arguments[0..1] -join ' ') did not answer with JSON." }
 }
 
-# Returns the project's secrets as key => value. The project is found by name among those the token can read.
+# Returns the project's secrets as key => value, with the manifest's Prefix taken off and every key without it
+# left out, so another repository's secrets in a shared project are never read into this run. The project is
+# found by name among those the token can read.
 function Read-StoreSecret([string]$Token, $Manifest) {
     $projects = @(Invoke-Bws $Token $Manifest.ServerUrl @('project', 'list') | ForEach-Object { $_ })
     $matching = @($projects | Where-Object { $_['name'] -ceq $Manifest.Project })
@@ -95,7 +101,11 @@ function Read-StoreSecret([string]$Token, $Manifest) {
     $values = @{}
     foreach ($secret in @(Invoke-Bws $Token $Manifest.ServerUrl @('secret', 'list', [string]$matching[0]['id']) | ForEach-Object { $_ })) {
         $key = [string]$secret['key']
-        if ($values.ContainsKey($key)) { throw "The Bitwarden project '$($Manifest.Project)' holds $key twice. Delete one." }
+        if ($Manifest.Prefix) {
+            if (-not $key.StartsWith($Manifest.Prefix, [StringComparison]::Ordinal)) { continue }
+            $key = $key.Substring($Manifest.Prefix.Length)
+        }
+        if ($values.ContainsKey($key)) { throw "The Bitwarden project '$($Manifest.Project)' holds $($Manifest.Prefix)$key twice. Delete one." }
         $values[$key] = [string]$secret['value']
     }
     $values

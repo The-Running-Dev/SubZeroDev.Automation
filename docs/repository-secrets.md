@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC and not only in GitHub, where a secret can be written but never read back. The repository lists the secrets it needs in `.github/secrets.json`. Each one's value is entered once in Bitwarden, from any device, under the same name. `Sync-RepositorySecrets.ps1` checks the list against the store and copies the secrets that must be GitHub secrets into the repository. The repository's settings workflow reads the rest from the store itself.
+An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC and not only in GitHub, where a secret can be written but never read back. The repository lists the secrets it needs in `.github/secrets.json`. Each one's value is entered once in Bitwarden, from any device, under the same name after the repository's prefix: `ADVENTURES_DB_PASSWORD` for Adventures' `DB_PASSWORD`. `Sync-RepositorySecrets.ps1` checks the list against the store and copies the secrets that must be GitHub secrets into the repository. The repository's settings workflow reads the rest from the store itself.
 
 ## What Stays Manual
 
@@ -14,14 +14,19 @@ Some steps can't be automated, because the value starts outside anything a scrip
 
 A value that is only random needs none of this. Let OpenTofu generate it (`random_password`, or the app module's `generated`) instead of listing it here.
 
-## Set Up Bitwarden (Once per Repository)
+## Set Up Bitwarden
 
-1. In Bitwarden Secrets Manager, create a project named after the repository, such as `SubZeroDev.Adventures`.
-2. Add each secret the manifest lists to that project. Use the manifest's `Name` as the secret's name, and paste the value.
-3. Create a machine account, give it **Can read** on that project and nothing else, and create an access token for it. Copy the token once and keep it until step 4. Bitwarden never shows it again.
-4. Run the script with `-SetToken` (below). It asks for the token, or reads `BWS_ACCESS_TOKEN`.
+Once:
 
-The token can read every secret in its project. Give each repository its own project and machine account, so one leaked token exposes one repository.
+1. In Bitwarden Secrets Manager, create the project `SubZeroDev`.
+2. Create a machine account, give it **Can read** on that project and nothing else, and create an access token for it. Copy the token once and keep it until you run the script. Bitwarden never shows it again.
+
+For each repository:
+
+1. Add each secret the manifest lists to the project. Name it `Store.Prefix` followed by the manifest's `Name`, such as `ADVENTURES_INVITE_REQUESTS_DISCORD_WEBHOOK`, and paste the value.
+2. Run the script with `-SetToken` (below). It asks for the token, or reads `BWS_ACCESS_TOKEN`.
+
+All repositories share the project and the token, which fits Secrets Manager's free plan (3 projects, 3 machine accounts). The cost is that the token can read every app's secrets, so a token leaked from any one repository exposes them all. On a paid plan, give each repository its own project and machine account, drop `Prefix`, and one leaked token exposes one repository. The script only ever reads the keys with its own prefix.
 
 ## Before You Run It
 
@@ -61,7 +66,8 @@ The token comes from the `BWS_ACCESS_TOKEN` User environment variable, then the 
 | Field | Meaning |
 |---|---|
 | `SchemaVersion` | Required. `1` |
-| `Store.Project` | Required. The Bitwarden project's name. The token must be able to read it |
+| `Store.Project` | Required. The Bitwarden project's name, such as `SubZeroDev`. The token must be able to read it |
+| `Store.Prefix` | What this repository's secret names start with in the project, such as `ADVENTURES_`. Upper case, ending in `_`. Keys without it are ignored, so repositories can share a project |
 | `Store.ServerUrl` | The Bitwarden server, such as `https://vault.bitwarden.eu` for an EU account. Leave it out for bitwarden.com |
 | `Store.TokenSecret` | The environment secret the token is stored as. `BWS_ACCESS_TOKEN` |
 | `Store.Environment` | The GitHub environment for the token and for `Environment` secrets. `infrastructure` |
@@ -72,7 +78,7 @@ Each entry of `Secrets`:
 
 | Field | Meaning |
 |---|---|
-| `Name` | Required. Upper case letters, digits and underscores. It's the secret's name in Bitwarden, in GitHub, and in the stack |
+| `Name` | Required. Upper case letters, digits and underscores. It's the secret's name in GitHub and in the stack, and, after `Store.Prefix`, in Bitwarden |
 | `Target` | `Stack` (the default): the settings workflow reads it from the store and passes it to the stack, so nothing is copied to GitHub. `Environment`: copied to a secret of `Store.Environment`. `Repository`: copied to a repository secret |
 | `Required` | `true` by default. A required secret missing from the store stops the run, and the settings workflow, by name |
 | `Origin` | Where the value comes from, shown when it is missing |
@@ -80,7 +86,7 @@ Each entry of `Secrets`:
 ## What It Does
 
 1. Reads and checks the manifest, then reads the token.
-2. Checks it can read the repository's environments, finds the project by name among those the token can read, and lists its secrets.
+2. Checks it can read the repository's environments, finds the project by name among those the token can read, and lists its secrets with this repository's prefix.
 3. Prints a report of every listed secret by name, whether it is required, and whether the store holds it. It also names the secrets in the store that the manifest doesn't list. A required secret that is missing stops the run here, so nothing has been written.
 4. With `-SetToken`, creates the environment if it is missing, lets `main` deploy to it, and stores the token.
 5. Copies each `Environment` and `Repository` secret the store holds, piping each value to `gh secret set` on standard input, then checks each one is listed.

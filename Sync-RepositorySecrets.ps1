@@ -6,8 +6,9 @@ ones that must be GitHub secrets from the store into the repository. Safe to re-
 
 .DESCRIPTION
 A repository lists the secrets it needs in .github/secrets.json (docs/repository-secrets.md): each one's name,
-where it goes, whether it is required and where its value comes from. The values are kept in one Bitwarden
-Secrets Manager project per repository, under the same names, and are entered in Bitwarden, from any device.
+where it goes, whether it is required and where its value comes from. The values are kept in a Bitwarden
+Secrets Manager project, under the same names after the manifest's Store.Prefix (ADVENTURES_DB_PASSWORD for
+DB_PASSWORD), so several repositories can share one project. They are entered in Bitwarden, from any device.
 Nothing here asks for a value except the machine account's token.
 
 For each secret the script reports, by name only, whether the store holds it. Then, by Target:
@@ -89,10 +90,10 @@ foreach ($secret in $manifest.Secrets) {
     Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f $secret.Name.PadRight($width), $secret.Target, ($secret.Required ? 'yes' : 'no'), $inStore)
 }
 $extra = @($stored.Keys | Where-Object { $_ -notin $manifest.Secrets.Name } | Sort-Object)
-if ($extra) { Write-Host "In the store but not in the manifest, so unused: $($extra -join ', ')" }
+if ($extra) { Write-Host "In the store but not in the manifest, so unused: $(($extra | ForEach-Object { "$($manifest.Prefix)$_" }) -join ', ')" }
 $missing = @($manifest.Secrets | Where-Object { $_.Required -and -not $stored.ContainsKey($_.Name) })
 if ($missing) {
-    $lines = foreach ($secret in $missing) { "  $($secret.Name)$(if ($secret.Origin) { ": $($secret.Origin)" })" }
+    $lines = foreach ($secret in $missing) { "  $($manifest.Prefix)$($secret.Name)$(if ($secret.Origin) { ": $($secret.Origin)" })" }
     throw "Add these to the Bitwarden project '$($manifest.Project)' first:`n$($lines -join "`n")"
 }
 
