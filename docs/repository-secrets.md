@@ -59,6 +59,8 @@ The first time, store the token as well, then start the settings workflow:
 
 The token comes from the `BWS_ACCESS_TOKEN` User environment variable, then the process one, then a masked prompt.
 
+`-SetToken` also works before the repository has a manifest, such as when the change that adds it hasn't merged yet. It then checks that the token can sign in to Bitwarden, stores it as `BWS_ACCESS_TOKEN` on the `infrastructure` environment, and does nothing else. For an account on another Bitwarden server, set `BWS_SERVER_URL` first.
+
 ## The File
 
 [examples/secrets.json](../examples/secrets.json) is a complete one. Every field name is case-sensitive and an unknown field is an error.
