@@ -610,6 +610,7 @@ return `$true
         if ($script:testMode -eq 'stalled-broken') { throw 'The session is broken.' }
     }
     function Get-GuestStepState {
+        if ($script:testMode -eq 'state-failed') { throw [IO.FileNotFoundException]::new('The system cannot find the file specified.') }
         $script:poll++
         $prompt = switch ($script:testMode) {
             'extra' { if ($script:poll -le 2) { 'a' } elseif ($script:poll -le 4) { 'b' } }
@@ -632,7 +633,7 @@ return `$true
         Id = 'test'; Script = $null; Account = 'Administrator'; Integrity = 'Limited'; WizardButtons = @()
         LaunchSearch = $null; TimeoutSeconds = 5; PromptWaitSeconds = 0; PromptAnswers = @('Yes')
     }
-    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','stalled-broken','passed') {
+    foreach ($case in 'missing','unexpected','extra','msi-failed','wizard-failed','search-retry','search-empty','stalled','stalled-broken','state-failed','passed') {
         $script:testMode = $case
         $script:poll = 0
         $script:opens = 0; $script:escapes = 0; $script:typed = 0; $script:entered = $false
@@ -651,6 +652,9 @@ return `$true
             Assert ($result.Status -eq 'Failed') "The $case step incorrectly passed."
         }
         if ($case -eq 'missing') { Assert ($result.Error -like '*Expected 1 prompts, observed 0*') 'Missing prompt was misreported.' }
+        if ($case -eq 'state-failed') {
+            Assert ($result.PSObject.Properties['ErrorDetail'] -and $result.ErrorDetail.ExceptionType -eq 'System.IO.FileNotFoundException' -and $result.ErrorDetail.ScriptStackTrace -like '*Get-GuestStepState*') 'Infrastructure failure lost its type and failing operation.'
+        }
         if ($case -eq 'unexpected') { Assert (($script:sent -join ',') -eq 'Cancel') 'Unexpected prompt did not get Cancel.' }
         if ($case -eq 'extra') { Assert (($script:sent -join ',') -eq 'Yes,Cancel') 'The runner repeated a positive answer.' }
         if ($case -eq 'msi-failed') { Assert ($result.Error -like '*MSI exit 1603*') 'MSI failure was not reported.' }
