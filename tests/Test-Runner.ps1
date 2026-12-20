@@ -421,6 +421,12 @@ try {
 
     & {
         $script:shiftEvents=[Collections.Generic.List[string]]::new()
+        function Start-GuestShiftRefresh { param($Id) 'fixture-worker' }
+        function Stop-GuestShiftRefresh {
+            param($Worker)
+            Assert ($Worker -eq 'fixture-worker') 'Wrong Shift worker stopped.'
+            if ($script:shiftCase -in 'worker-failed','all-failed') { throw 'refresh failed' }
+        }
         function Get-VirtualComputer { param($Id) 'fixture-vm' }
         function Get-CimAssociatedInstance { param($InputObject,$ResultClassName) 'fixture-keyboard' }
         function Invoke-VirtualMethod {
@@ -430,17 +436,17 @@ try {
             if ($Method -eq 'IsKeyPressed') { return [pscustomobject]@{ keyState=$script:shiftDown } }
             if ($Method -eq 'PressKey') { $script:shiftDown=$true }
             if ($Method -eq 'PressKey' -and $script:shiftCase -eq 'press-failed') { throw 'press failed after guest acceptance' }
-            if ($Method -eq 'ReleaseKey' -and $script:shiftCase -eq 'both-failed') { throw 'release failed' }
+            if ($Method -eq 'ReleaseKey' -and $script:shiftCase -in 'both-failed','all-failed') { throw 'release failed' }
             if ($Method -eq 'ReleaseKey') { $script:shiftDown=$false }
         }
         function Switch-GuestDesktopCore {
             param($Session,$Id,$Admin,$User,$Sid,$ShellProcess,$HoldShift,$Keyboard)
             $script:shiftEvents.Add('Core')
-            if ($script:shiftCase -in 'core-failed','both-failed') { throw 'fresh sign-in failed' }
+            if ($script:shiftCase -in 'core-failed','both-failed','all-failed') { throw 'fresh sign-in failed' }
             'new-session'
         }
         $credential=[pscredential]::new('fixture',(ConvertTo-SecureString 'mock-only' -AsPlainText -Force))
-        foreach ($case in 'success','core-failed','press-failed','both-failed') {
+        foreach ($case in 'success','core-failed','press-failed','both-failed','worker-failed','all-failed') {
             $script:shiftCase=$case; $script:shiftEvents.Clear()
             $script:shiftDown=$false
             $fault=$null
@@ -448,6 +454,8 @@ try {
             Assert ($script:shiftEvents[0] -eq 'IsKeyPressed' -and $script:shiftEvents[-1] -eq 'ReleaseKey') "Shift was not released after $case."
             Assert (($case -eq 'success' -and $value -eq 'new-session' -and -not $fault) -or ($case -ne 'success' -and $fault)) 'Held-Shift handoff changed the result.'
             if ($case -eq 'both-failed') { Assert ($fault -like 'fresh sign-in failed*release failed*') 'Cleanup hid the original failure.' }
+            if ($case -eq 'worker-failed') { Assert ($fault -like '*refresh failed*') 'A failed refresh worker was accepted.' }
+            if ($case -eq 'all-failed') { Assert ($fault -like 'fresh sign-in failed*refresh failed*release failed*') 'Worker cleanup hid the original failure or skipped key release.' }
         }
         $script:shiftCase='success'; $script:shiftEvents.Clear(); $script:shiftDown=$true
         $null=Set-GuestShiftState ([guid]::Empty) $true
@@ -463,6 +471,32 @@ try {
         $script:shiftCase='success'; $script:shiftEvents.Clear()
         $null=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid'
         Assert (($script:shiftEvents -join ',') -eq 'Core') 'An ordinary sign-in sent keyboard input.'
+    }
+
+    & {
+        # A PowerShell Direct connection can block across boot. Keyboard input
+        # must continue independently before Guardian makes its one-shot check.
+        $trace = Join-Path $scratch 'shift-during-connect.txt'
+        $literal = $trace.Replace("'", "''")
+        $mock = @"
+param([guid]`$Id,[bool]`$Down,[bool]`$AllowReset=`$false,[bool]`$Refresh=`$false)
+if (`$Refresh -and `$Down) { [IO.File]::AppendAllText('$literal', "refresh``n") }
+return `$true
+"@
+        Set-Item Function:local:Set-GuestShiftState ([scriptblock]::Create($mock))
+        function Switch-GuestDesktopCore {
+            param($Session,$Id,$Admin,$User,$Sid,$ShellProcess,$HoldShift,$RefreshWorker)
+            Start-Sleep -Seconds 5
+            $count = if (Test-Path -LiteralPath $trace) { @(Get-Content -LiteralPath $trace).Count } else { 0 }
+            Assert ($count -ge 2) 'Shift refresh stopped while the guest connection was blocked.'
+            'connected'
+        }
+        $credential=[pscredential]::new('fixture',(ConvertTo-SecureString 'mock-only' -AsPlainText -Force))
+        $value=Switch-GuestDesktop 'old' ([guid]::Empty) $credential $credential 'sid' 'explorer.exe' $true
+        Assert ($value -eq 'connected') 'Concurrent Shift refresh changed the guest session result.'
+        $length=(Get-Item -LiteralPath $trace).Length
+        Start-Sleep -Milliseconds 2200
+        Assert ((Get-Item -LiteralPath $trace).Length -eq $length) 'Shift refresh continued after cleanup.'
     }
 
     & {

@@ -145,22 +145,71 @@ function Clear-GuestAutoLogon($session) {
 
 function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe', [bool]$holdShift = $false) {
     $failure = $null
+    $refreshWorker = $null
     try {
         if ($holdShift) {
             $null = Set-GuestShiftState $id $true
+            $refreshWorker = Start-GuestShiftRefresh $id
         }
-        Switch-GuestDesktopCore $session $id $admin $user $sid $shellProcess $holdShift
+        Switch-GuestDesktopCore $session $id $admin $user $sid $shellProcess $holdShift $refreshWorker
     } catch {
         $failure = $_
         throw
     } finally {
         if ($holdShift) {
+            $cleanup = [Collections.Generic.List[string]]::new()
+            if ($refreshWorker) {
+                try { Stop-GuestShiftRefresh $refreshWorker }
+                catch { $cleanup.Add($_.Exception.Message) }
+            }
             try { $null = Set-GuestShiftState $id $false }
-            catch {
-                if ($failure) { throw [InvalidOperationException]::new("$($failure.Exception.Message) Shift cleanup also failed: $($_.Exception.Message)", $failure.Exception) }
-                throw
+            catch { $cleanup.Add($_.Exception.Message) }
+            if ($cleanup.Count) {
+                $detail = $cleanup -join '; '
+                if ($failure) { throw [InvalidOperationException]::new("$($failure.Exception.Message) Shift cleanup also failed: $detail", $failure.Exception) }
+                throw "Shift cleanup failed: $detail"
             }
         }
+    }
+}
+
+function Start-GuestShiftRefresh([guid]$id) {
+    # PowerShell Direct and guest WMI can block while Windows starts. Keep
+    # sending fresh keyboard edges independently of those connections.
+    $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($name in 'Get-VirtualComputer','Invoke-VirtualMethod','Set-GuestShiftState') {
+        $state.Commands.Add([Management.Automation.Runspaces.SessionStateFunctionEntry]::new($name, (Get-Item "Function:$name").Definition))
+    }
+    $runspace = [runspacefactory]::CreateRunspace($state)
+    $pipeline = [powershell]::Create()
+    $stop = [Threading.ManualResetEventSlim]::new($false)
+    try {
+        $runspace.Open()
+        $pipeline.Runspace = $runspace
+        $null = $pipeline.AddScript({
+            param($id, $stop)
+            $ErrorActionPreference = 'Stop'
+            do {
+                $null = Set-GuestShiftState $id $true $true $true
+                # More than one second between edges also avoids the five
+                # rapid Shift presses that summon the Sticky Keys dialog.
+            } while (-not $stop.Wait(2000))
+        }).AddArgument($id).AddArgument($stop)
+        $pending = $pipeline.BeginInvoke()
+        [pscustomobject]@{ Pipeline=$pipeline; Runspace=$runspace; Stop=$stop; Pending=$pending }
+    } catch {
+        $pipeline.Dispose(); $runspace.Dispose(); $stop.Dispose()
+        throw
+    }
+}
+
+function Stop-GuestShiftRefresh($worker) {
+    try {
+        $worker.Stop.Set()
+        $null = $worker.Pipeline.EndInvoke($worker.Pending)
+        if ($worker.Pipeline.HadErrors) { throw $worker.Pipeline.Streams.Error[0] }
+    } finally {
+        $worker.Pipeline.Dispose(); $worker.Runspace.Dispose(); $worker.Stop.Dispose()
     }
 }
 
@@ -188,7 +237,7 @@ function Set-GuestShiftState([guid]$id, [bool]$down, [bool]$allowReset = $false,
     }
 }
 
-function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess, [bool]$holdShift) {
+function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess, [bool]$holdShift, $refreshWorker = $null) {
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         $previousBoot = Invoke-Command -Session $session -ScriptBlock {
             (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
@@ -229,12 +278,11 @@ function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [psc
             $lastError = $null
             $quiet = $null
             while ($timer.Elapsed.TotalMinutes -lt 8) {
-                if ($holdShift) {
-                    if (-not (Set-GuestShiftState $id $true $true $true)) {
-                        $quiet = $null
-                        Start-Sleep -Seconds 1
-                        continue
-                    }
+                if ($refreshWorker -and $refreshWorker.Pending.IsCompleted) {
+                    # Propagate input failure rather than waiting eight minutes
+                    # and misreporting a keyboard failure as a desktop timeout.
+                    if ($refreshWorker.Pipeline.Streams.Error.Count) { throw $refreshWorker.Pipeline.Streams.Error[0] }
+                    throw 'The Shift refresh worker stopped before sign-in completed.'
                 }
                 if (-not $session -or $session.State -ne 'Opened') {
                     if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
