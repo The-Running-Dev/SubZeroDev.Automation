@@ -25,6 +25,7 @@ From the repository the session belongs to:
 | `Name` | What the session is for, shown in the output |
 | `LabelPrefix` | Lowercase letters, digits and hyphens. `{label}` is this followed by 12 random lowercase letters and digits, so the address cannot be guessed |
 | `BaseUrl` | Required. The session's address, usually built from `{label}`. Available as `{baseUrl}` |
+| `Prepare` | Optional. `Command` and `WorkingDirectory` as for `Open`, run first, before any variable is read and before anything opens. It takes no placeholders. For something like `tofu init`, whose staleness would fail both the open and the close. If it fails nothing was opened, so nothing is closed |
 | `Open` | Required. `Command`: the program and its arguments, as a list. Optional `WorkingDirectory` |
 | `Close` | Required. Same as `Open`. Optional `Verify`: `Url`, `Attempts` (3) and `DelaySeconds` (5). The session counts as closed when that address fails or answers 400 or above |
 | `Variables` | Values the steps need, by name. Each is a `Command` (its trimmed output), or any of `Env`, `File`, `Value` and `Prompt`, where the first that answers wins in that order. `Env` is a User or process environment variable, `File` a file whose trimmed contents are the value, `Value` a default and `Prompt` a masked question. A value is a secret unless it is only a `Value`, or `"Secret": false` |
