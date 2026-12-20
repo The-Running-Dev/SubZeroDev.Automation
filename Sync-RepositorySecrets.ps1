@@ -27,6 +27,10 @@ prompt. It reaches bws through its environment, never its command line. Each val
 `gh secret set` on standard input, so none appears on screen, in a log or on a command line, and is then
 checked to be listed.
 
+-SetToken also works before the repository has a manifest: it then checks the token can sign in, stores it
+as BWS_ACCESS_TOKEN on the infrastructure environment, and does nothing else. That lets the token go in
+before the change that adds the manifest merges.
+
 Everything is read and checked before the first write: the manifest, the store, and that gh can read the
 repository's environments. A required secret missing from the store stops the run with nothing changed.
 -WhatIf runs those checks, prints the report and lists what would change, and changes nothing.
@@ -62,7 +66,15 @@ $PSNativeCommandUseErrorActionPreference = $false
 . (Join-Path $PSScriptRoot 'internal' 'SecretStore.ps1')
 . (Join-Path $PSScriptRoot 'internal' 'ReleaseKeys.ps1')
 
-$manifest = Read-SecretManifest ([IO.Path]::GetFullPath($ManifestPath, (Get-Location).Path))
+$manifestFile = [IO.Path]::GetFullPath($ManifestPath, (Get-Location).Path)
+# -SetToken works before the repository has a manifest, as when the change that adds it is not merged yet:
+# it stores the token under the defaults and reads nothing from the store.
+$tokenOnly = $SetToken -and -not (Test-Path -LiteralPath $manifestFile -PathType Leaf)
+$manifest = if ($tokenOnly) {
+    Write-Host "No manifest at $manifestFile, so only the token is stored, as BWS_ACCESS_TOKEN on the infrastructure environment."
+    [pscustomobject]@{ Project = $null; Prefix = ''; ServerUrl = $null; TokenSecret = 'BWS_ACCESS_TOKEN'; Environment = 'infrastructure'; Workflow = $null; Secrets = @() }
+}
+else { Read-SecretManifest $manifestFile }
 if ($StartWorkflow -and -not $manifest.Workflow) { throw "-StartWorkflow needs a Workflow in $ManifestPath." }
 if (-not (Get-Command bws -ErrorAction Ignore)) { throw 'bws is not on PATH. Install Bitwarden''s Secrets Manager CLI: https://bitwarden.com/help/secrets-manager-cli/' }
 
@@ -70,7 +82,7 @@ $token = [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'User')
 if (-not $token) { $token = [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'Process') }
 if (-not $token) {
     if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { throw 'Set BWS_ACCESS_TOKEN to the machine account''s access token first.' }
-    $token = Read-Host -Prompt "Access token of the Bitwarden machine account for '$($manifest.Project)'" -MaskInput
+    $token = Read-Host -Prompt 'Access token of the Bitwarden machine account' -MaskInput
     if (-not $token) { throw 'No access token given.' }
 }
 
@@ -80,21 +92,28 @@ if ($LASTEXITCODE -ne 0) { throw 'Run gh auth login first.' }
 gh api "repos/$Repository/environments" --silent *> $null
 if ($LASTEXITCODE -ne 0) { throw "Cannot read the environments of $Repository. Check the name, and that you are signed in to gh as an admin." }
 
-$stored = Read-StoreSecret $token $manifest
+if ($tokenOnly) {
+    # Proves the token works (BWS_SERVER_URL picks a server other than bitwarden.com) before it is stored.
+    $null = Invoke-Bws $token $null @('project', 'list')
+    $stored = @{}
+}
+else { $stored = Read-StoreSecret $token $manifest }
 
 # Names only. A required secret that is missing stops the run here, before anything is written.
-$width = [Math]::Max(4, ($manifest.Secrets.Name | Measure-Object -Property Length -Maximum).Maximum)
-Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f 'Name'.PadRight($width), 'Target', 'Required', 'In store')
-foreach ($secret in $manifest.Secrets) {
-    $inStore = $stored.ContainsKey($secret.Name) ? 'yes' : 'no'
-    Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f $secret.Name.PadRight($width), $secret.Target, ($secret.Required ? 'yes' : 'no'), $inStore)
-}
-$extra = @($stored.Keys | Where-Object { $_ -notin $manifest.Secrets.Name } | Sort-Object)
-if ($extra) { Write-Host "In the store but not in the manifest, so unused: $(($extra | ForEach-Object { "$($manifest.Prefix)$_" }) -join ', ')" }
-$missing = @($manifest.Secrets | Where-Object { $_.Required -and -not $stored.ContainsKey($_.Name) })
-if ($missing) {
-    $lines = foreach ($secret in $missing) { "  $($manifest.Prefix)$($secret.Name)$(if ($secret.Origin) { ": $($secret.Origin)" })" }
-    throw "Add these to the Bitwarden project '$($manifest.Project)' first:`n$($lines -join "`n")"
+if (-not $tokenOnly) {
+    $width = [Math]::Max(4, ($manifest.Secrets.Name | Measure-Object -Property Length -Maximum).Maximum)
+    Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f 'Name'.PadRight($width), 'Target', 'Required', 'In store')
+    foreach ($secret in $manifest.Secrets) {
+        $inStore = $stored.ContainsKey($secret.Name) ? 'yes' : 'no'
+        Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f $secret.Name.PadRight($width), $secret.Target, ($secret.Required ? 'yes' : 'no'), $inStore)
+    }
+    $extra = @($stored.Keys | Where-Object { $_ -notin $manifest.Secrets.Name } | Sort-Object)
+    if ($extra) { Write-Host "In the store but not in the manifest, so unused: $(($extra | ForEach-Object { "$($manifest.Prefix)$_" }) -join ', ')" }
+    $missing = @($manifest.Secrets | Where-Object { $_.Required -and -not $stored.ContainsKey($_.Name) })
+    if ($missing) {
+        $lines = foreach ($secret in $missing) { "  $($manifest.Prefix)$($secret.Name)$(if ($secret.Origin) { ": $($secret.Origin)" })" }
+        throw "Add these to the Bitwarden project '$($manifest.Project)' first:`n$($lines -join "`n")"
+    }
 }
 
 $environmentScope = "$Repository ($($manifest.Environment) environment)"

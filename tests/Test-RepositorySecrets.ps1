@@ -188,6 +188,21 @@ try {
     Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set*' })) 'Something was written with a required secret missing.'
     $checks++
 
+    # Without a manifest, -SetToken still stores a token that signs in, under the defaults, and nothing else.
+    $case = New-Case $manifest $values
+    Remove-Item -LiteralPath (Join-Path $case.Checkout '.github' 'secrets.json')
+    $result = Invoke-Script $case $token @('-Repository', $repository, '-SetToken')
+    Assert ($result.ExitCode -eq 0) "-SetToken without a manifest failed: $($result.Output)"
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/BWS_ACCESS_TOKEN') -eq $token) 'The token was not stored without a manifest.'
+    Assert (@((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set*' }).Count -eq 1) 'More than the token was set without a manifest.'
+    Assert (-not ((Get-Call $case 'bws') | Where-Object { $_ -like 'secret list*' })) 'Secrets were read without a manifest.'
+    Assert-NoValueShown $result $case $shown
+    $result = Invoke-Script $case 'wrong-token-value' @('-Repository', $repository, '-SetToken')
+    Assert ($result.ExitCode -ne 0 -and -not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set*' } | Select-Object -Skip 1)) 'A refused token was stored without a manifest.'
+    $result = Invoke-Script $case $token @('-Repository', $repository)
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'No secrets manifest') "A run without a manifest or -SetToken was not refused: $($result.Output)"
+    $checks++
+
     # A token the store refuses, and a project the token cannot see, are refused without printing the token.
     $case = New-Case $manifest $values
     $result = Invoke-Script $case 'wrong-token-value' @('-Repository', $repository)
