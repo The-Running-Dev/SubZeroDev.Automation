@@ -2,7 +2,7 @@
 # its normal, validated result is collected does the host release that task.
 # No host reboot is permitted while qualifying the application's own action.
 function Get-GuestTransitionState($Session, [string]$Logon, [int]$TerminalSession, [string]$Sid, [datetimeoffset]$Released) {
-    Invoke-Command -Session $Session -ArgumentList $Logon,$TerminalSession,$Sid,$Released -ScriptBlock {
+    Invoke-Command -Session $Session -ArgumentList $Logon,$TerminalSession,$Sid,$Released.ToString('o') -ScriptBlock {
         param($logon,$terminalSession,$sid,$released)
         # LSA logon objects can outlive interactive logoff while another token
         # still references them. Use Windows' successful terminal-session logoff
