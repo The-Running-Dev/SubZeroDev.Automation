@@ -126,6 +126,13 @@ function Clear-GuestAutoLogon($session) {
         $ErrorActionPreference = 'Stop'
         $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
         $properties = Get-ItemProperty $key
+        if ($properties.PSObject.Properties['AutomationStickyKeysBackup']) {
+            $saved = [Management.Automation.PSSerializer]::Deserialize($properties.AutomationStickyKeysBackup)
+            if ($saved.Exists) {
+                $null = New-ItemProperty $saved.Path Flags -Value $saved.Value -PropertyType $saved.Kind -Force
+            } else { Remove-ItemProperty $saved.Path Flags -ErrorAction SilentlyContinue }
+            Remove-ItemProperty $key AutomationStickyKeysBackup
+        }
         if ($properties.PSObject.Properties['AutomationShiftOverrideBackup']) {
             $saved = [Management.Automation.PSSerializer]::Deserialize($properties.AutomationShiftOverrideBackup)
             if ($saved.Exists) {
@@ -143,11 +150,38 @@ function Clear-GuestAutoLogon($session) {
     }
 }
 
+function Set-GuestShiftAccessibility($session, [string]$sid) {
+    Invoke-Command -Session $session -ArgumentList $sid -ScriptBlock {
+        param($sid)
+        $ErrorActionPreference = 'Stop'
+        if ($sid -notmatch '^S-1-5-21-[0-9-]+$') { throw 'Expected the disposable guest account SID.' }
+        $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        if ((Get-ItemProperty $key).PSObject.Properties['AutomationStickyKeysBackup']) { return }
+        $path = "Registry::HKEY_USERS\$sid\Control Panel\Accessibility\StickyKeys"
+        if (-not (Test-Path -LiteralPath $path)) { throw 'The guest accessibility profile must be loaded before holding Shift.' }
+        $exists = [bool](Get-ItemProperty $path).PSObject.Properties['Flags']
+        $saved = @{ Path=$path; Exists=$exists; Value=$null; Kind='String' }
+        $flags = 510 # Windows' disabled Sticky Keys default, with its shortcut enabled.
+        if ($exists) {
+            $registryKey = Get-Item $path
+            $saved.Value = $registryKey.GetValue('Flags', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $saved.Kind = $registryKey.GetValueKind('Flags').ToString()
+            $flags = [int]::Parse([string]$saved.Value, [Globalization.CultureInfo]::InvariantCulture)
+        }
+        # Preserve an accessibility feature that is already enabled. Otherwise
+        # suppress only its hotkey and confirmation while injecting key edges.
+        if (($flags -band 1) -ne 0) { return }
+        Set-ItemProperty $key AutomationStickyKeysBackup ([Management.Automation.PSSerializer]::Serialize($saved)) -Type String
+        Set-ItemProperty $path Flags ([string]($flags -band (-bnot 12))) -Type String
+    }
+}
+
 function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscredential]$user, [string]$sid, [string]$shellProcess = 'explorer.exe', [bool]$holdShift = $false) {
     $failure = $null
     $refreshWorker = $null
     try {
         if ($holdShift) {
+            Set-GuestShiftAccessibility $session $sid
             $null = Set-GuestShiftState $id $true
             $refreshWorker = Start-GuestShiftRefresh $id
         }
@@ -191,8 +225,8 @@ function Start-GuestShiftRefresh([guid]$id) {
             $ErrorActionPreference = 'Stop'
             do {
                 $null = Set-GuestShiftState $id $true $true $true
-                # More than one second between edges also avoids the five
-                # rapid Shift presses that summon the Sticky Keys dialog.
+                # The guest's shortcut is temporarily suppressed: Windows can
+                # recognize five Shift presses even with these spaced edges.
             } while (-not $stop.Wait(2000))
         }).AddArgument($id).AddArgument($stop)
         $pending = $pipeline.BeginInvoke()
