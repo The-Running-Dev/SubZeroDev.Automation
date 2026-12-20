@@ -452,6 +452,11 @@ try {
         $script:shiftCase='success'; $script:shiftEvents.Clear(); $script:shiftDown=$true
         $null=Set-GuestShiftState ([guid]::Empty) $true
         Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed') 'An already held key was pressed again.'
+        # Hyper-V can retain its held-key state while Windows clears keyboard
+        # state during reboot. The boot poll must deliver a new physical edge.
+        $script:shiftEvents.Clear(); $script:shiftDown=$true
+        $null=Set-GuestShiftState ([guid]::Empty) $true $true $true
+        Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed,ReleaseKey,PressKey') 'A stale held key was not refreshed after reboot.'
         $script:shiftEvents.Clear(); $script:shiftDown=$false
         $null=Set-GuestShiftState ([guid]::Empty) $false
         Assert (($script:shiftEvents -join ',') -eq 'IsKeyPressed') 'An already released key was released again.'
