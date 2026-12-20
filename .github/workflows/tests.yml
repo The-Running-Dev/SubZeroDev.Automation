@@ -47,6 +47,9 @@ jobs:
       - name: Release App checks
         shell: pwsh
         run: ./tests/Test-ReleaseApp.ps1
+      - name: Settings deploy checks
+        shell: pwsh
+        run: ./tests/Test-SettingsDeploy.ps1
       - name: Publish repository tree checks
         shell: pwsh
         run: ./tests/Test-PublishRepositoryTree.ps1
