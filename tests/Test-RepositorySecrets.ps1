@@ -1,0 +1,241 @@
+#requires -Version 7.6
+# Checks Sync-RepositorySecrets.ps1 against a fake gh and a fake bws on PATH. The token and the values are made
+# up here; the store's side is JSON files in a scratch folder under the temp directory. Nothing reaches GitHub
+# or Bitwarden.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Split-Path -Parent $PSScriptRoot
+
+function Assert($condition, [string]$message) {
+    if (-not $condition) { throw $message }
+}
+
+# The script reads the User scope first, so a real token there would replace the made-up one. CI has none.
+if ($IsWindows -and [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'User')) {
+    Write-Host 'Repository secrets checks skipped: this machine sets BWS_ACCESS_TOKEN in the User scope. CI runs them.'
+    exit 0
+}
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "automation-check-$([guid]::NewGuid().ToString('N'))"
+$null = New-Item -ItemType Directory -Path $scratch
+$automation = New-Item -ItemType Directory -Path (Join-Path $scratch 'automation')
+Copy-Item -LiteralPath (Join-Path $root 'Sync-RepositorySecrets.ps1') -Destination $automation
+$null = New-Item -ItemType Directory -Path (Join-Path $automation 'internal')
+foreach ($helper in 'Settings.ps1', 'ReleaseKeys.ps1', 'SecretStore.ps1') { Copy-Item -LiteralPath (Join-Path $root 'internal' $helper) -Destination (Join-Path $automation 'internal') }
+$script = Join-Path $automation 'Sync-RepositorySecrets.ps1'
+$runner = Join-Path $scratch 'runner.ps1'
+Set-Content -LiteralPath $runner -Value @'
+try { & $env:SECRETS_SCRIPT @args; exit 0 }
+catch { [Console]::Out.WriteLine("ERROR: $($_.Exception.Message)"); exit 1 }
+'@
+$stubs = New-Item -ItemType Directory -Path (Join-Path $scratch 'stubs')
+# A gh that keeps GitHub's side in files under STUB_LOG and appends each call to gh.txt: secrets/<scope>/<name>
+# holds what is stored, where <scope> is the repository with its slash replaced by a dot, followed by
+# .env.<environment> for an environment secret.
+Set-Content -LiteralPath (Join-Path $stubs 'gh.ps1') -Value @'
+$WhatIfPreference = $false
+$log = $env:STUB_LOG
+Add-Content -LiteralPath (Join-Path $log 'gh.txt') -Value ($args -join ' ')
+function Get-Scope {
+    $scope = $args[[array]::IndexOf($args, '-R') + 1] -replace '/', '.'
+    if ($args -contains '-e') { $scope += ".env.$($args[[array]::IndexOf($args, '-e') + 1])" }
+    $scope
+}
+if ($args[0] -eq 'auth') { exit 0 }
+if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments') { exit ([int](Test-Path -LiteralPath (Join-Path $log 'unreadable.txt'))) }
+if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments/*/deployment-branch-policies') { exit 0 }
+if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments/*') { '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'; exit 0 }
+if ($args[0] -eq 'api' -and $args[1] -eq '-X') { exit 0 }
+if ($args[0] -eq 'secret' -and $args[1] -eq 'set') {
+    $folder = Join-Path $log 'secrets' (Get-Scope @args)
+    $null = New-Item -ItemType Directory -Force $folder
+    Set-Content -LiteralPath (Join-Path $folder $args[2]) -Value ([string]::Concat(@($input))) -NoNewline
+    exit 0
+}
+if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
+    $folder = Join-Path $log 'secrets' (Get-Scope @args)
+    if (Test-Path -LiteralPath $folder) { Get-ChildItem -LiteralPath $folder | ForEach-Object Name }
+    exit 0
+}
+if ($args[0] -eq 'workflow' -and $args[1] -eq 'run') { exit 0 }
+exit 1
+'@
+# A bws that answers from projects.json and secrets.json under STUB_LOG, only for the expected token, and
+# appends each call (with the token it saw replaced by a marker) to bws.txt.
+Set-Content -LiteralPath (Join-Path $stubs 'bws.ps1') -Value @'
+$log = $env:STUB_LOG
+Add-Content -LiteralPath (Join-Path $log 'bws.txt') -Value "$($args -join ' ') token-ok=$($env:BWS_ACCESS_TOKEN -eq $env:STUB_TOKEN) server=$env:BWS_SERVER_URL"
+if ($env:BWS_ACCESS_TOKEN -ne $env:STUB_TOKEN) { [Console]::Error.WriteLine('invalid token'); exit 1 }
+if ($args[0] -eq 'project' -and $args[1] -eq 'list') { Get-Content -LiteralPath (Join-Path $log 'projects.json') -Raw; exit 0 }
+if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
+    @(Get-Content -LiteralPath (Join-Path $log 'secrets.json') -Raw | ConvertFrom-Json | Where-Object projectId -eq $args[2]) | ConvertTo-Json -AsArray
+    exit 0
+}
+exit 1
+'@
+
+function New-Folder([string]$Name) {
+    $path = Join-Path $scratch "$Name-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    New-Item -ItemType Directory -Path $path | Out-Null
+    $path
+}
+
+$projectId = '11111111-1111-1111-1111-111111111111'
+# A fresh case: a checkout with a manifest, and a store holding Values (name => value) in the project.
+function New-Case($Manifest, $Values, [string]$Project = 'Sample.App') {
+    $case = New-Folder 'case'
+    $checkout = New-Item -ItemType Directory -Path (Join-Path $case 'checkout')
+    $log = New-Item -ItemType Directory -Path (Join-Path $case 'log')
+    $null = New-Item -ItemType Directory -Path (Join-Path $checkout '.github')
+    Set-Content -LiteralPath (Join-Path $checkout '.github' 'secrets.json') -Value ($Manifest | ConvertTo-Json -Depth 5)
+    @(@{ id = $projectId; name = $Project }, @{ id = '22222222-2222-2222-2222-222222222222'; name = 'Other' }) |
+        ConvertTo-Json -AsArray | Set-Content -LiteralPath (Join-Path $log 'projects.json')
+    $secrets = @(foreach ($name in $Values.Keys) { @{ id = [guid]::NewGuid().ToString(); projectId = $projectId; key = $name; value = $Values[$name] } })
+    $secrets += @{ id = [guid]::NewGuid().ToString(); projectId = '22222222-2222-2222-2222-222222222222'; key = 'ELSEWHERE'; value = 'not-this-one' }
+    ConvertTo-Json -InputObject $secrets | Set-Content -LiteralPath (Join-Path $log 'secrets.json')
+    [pscustomobject]@{ Checkout = $checkout.FullName; Log = $log.FullName }
+}
+
+function Invoke-Script($Case, [string]$GivenToken, [string[]]$Arguments) {
+    $savedPath = $env:PATH
+    $env:PATH = "$stubs$([IO.Path]::PathSeparator)$env:PATH"
+    $env:STUB_LOG = $Case.Log
+    $env:STUB_TOKEN = $token
+    $env:SECRETS_SCRIPT = $script
+    $env:BWS_ACCESS_TOKEN = $GivenToken
+    try {
+        # Input redirected, so the script cannot prompt.
+        $output = '' | pwsh -NoProfile -NonInteractive -WorkingDirectory $Case.Checkout -File $runner @Arguments 2>&1
+        [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
+    }
+    finally {
+        $env:PATH = $savedPath
+        Remove-Item Env:STUB_LOG, Env:STUB_TOKEN, Env:SECRETS_SCRIPT, Env:BWS_ACCESS_TOKEN -ErrorAction Ignore
+    }
+}
+
+function Get-Call($Case, [string]$Tool) {
+    $path = Join-Path $Case.Log "$Tool.txt"
+    (Test-Path -LiteralPath $path) ? @(Get-Content -LiteralPath $path) : @()
+}
+
+function Get-Stored($Case, [string]$Path) {
+    $file = Join-Path $Case.Log 'secrets' $Path
+    (Test-Path -LiteralPath $file) ? (Get-Content -LiteralPath $file -Raw) : $null
+}
+
+function Assert-NoValueShown($Result, $Case, [string[]]$Values) {
+    $calls = ((Get-Call $Case 'gh') + (Get-Call $Case 'bws')) -join "`n"
+    foreach ($value in $Values) {
+        Assert (-not $Result.Output.Contains($value)) "A value was printed: $($Result.Output)"
+        Assert (-not $calls.Contains($value)) 'A value was on a command line.'
+    }
+}
+
+$repository = 'Octo-Org/Sample.App'
+$token = "made-up-token-$([guid]::NewGuid().ToString('N'))"
+$values = [ordered]@{
+    STACK_PASSWORD = "made-up-stack-$([guid]::NewGuid().ToString('N'))"
+    DEPLOY_KEY     = "made-up-env-$([guid]::NewGuid().ToString('N'))"
+    PUBLISH_TOKEN  = "made-up-repo-$([guid]::NewGuid().ToString('N'))"
+}
+$manifest = [ordered]@{
+    SchemaVersion = 1
+    Store         = [ordered]@{ Project = 'Sample.App' }
+    Workflow      = 'Settings'
+    Secrets       = @(
+        [ordered]@{ Name = 'STACK_PASSWORD'; Origin = 'Generated once' }
+        [ordered]@{ Name = 'DEPLOY_KEY'; Target = 'Environment' }
+        [ordered]@{ Name = 'PUBLISH_TOKEN'; Target = 'Repository' }
+        [ordered]@{ Name = 'DISCORD_HOOK'; Required = $false; Origin = 'Discord channel settings' }
+    )
+}
+$shown = @($token) + @($values.Values)
+
+$checks = 0
+try {
+    # A full run: the token and the Environment and Repository secrets are set from the store, Stack ones are
+    # only checked, the optional missing one is reported, and the workflow starts.
+    $case = New-Case $manifest $values
+    $result = Invoke-Script $case $token @('-Repository', $repository, '-SetToken', '-StartWorkflow')
+    Assert ($result.ExitCode -eq 0) "The sync failed: $($result.Output)"
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/BWS_ACCESS_TOKEN') -eq $token) 'The token was not stored in the environment.'
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $values['DEPLOY_KEY']) 'The Environment secret does not hold its value.'
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLISH_TOKEN') -eq $values['PUBLISH_TOKEN']) 'The Repository secret does not hold its value.'
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set STACK_PASSWORD*' })) 'A Stack secret was copied to GitHub.'
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set DISCORD_HOOK*' })) 'A secret missing from the store was set.'
+    Assert ((Get-Call $case 'gh') -contains "workflow run Settings -R $repository") 'The workflow was not started.'
+    Assert ($result.Output -match 'DISCORD_HOOK\s+Stack\s+no\s+no') "The report does not show the missing optional secret: $($result.Output)"
+    Assert ($result.Output -notmatch 'ELSEWHERE') 'A secret from another project was read.'
+    Assert (-not ((Get-Call $case 'bws') | Where-Object { $_ -match 'token-ok=False' })) 'bws did not get the token through its environment.'
+    Assert-NoValueShown $result $case $shown
+    $checks++
+
+    # -WhatIf reads and reports, and writes nothing.
+    $case = New-Case $manifest $values
+    $result = Invoke-Script $case $token @('-Repository', $repository, '-SetToken', '-StartWorkflow', '-WhatIf')
+    Assert ($result.ExitCode -eq 0) "-WhatIf failed: $($result.Output)"
+    Assert ($result.Output -match 'Set secret DEPLOY_KEY from the store') "-WhatIf did not list the writes: $($result.Output)"
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set*' -or $_ -like 'api -X*' -or $_ -like 'workflow run*' })) '-WhatIf changed something.'
+    Assert-NoValueShown $result $case $shown
+    $checks++
+
+    # A required secret missing from the store stops the run before anything is written, naming it and its origin.
+    $partial = [ordered]@{ DEPLOY_KEY = $values['DEPLOY_KEY']; PUBLISH_TOKEN = $values['PUBLISH_TOKEN'] }
+    $case = New-Case $manifest $partial
+    $result = Invoke-Script $case $token @('-Repository', $repository, '-SetToken')
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'STACK_PASSWORD: Generated once') "A missing required secret was not refused: $($result.Output)"
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -like 'secret set*' })) 'Something was written with a required secret missing.'
+    $checks++
+
+    # A token the store refuses, and a project the token cannot see, are refused without printing the token.
+    $case = New-Case $manifest $values
+    $result = Invoke-Script $case 'wrong-token-value' @('-Repository', $repository)
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'bws project list failed') "A refused token was not reported: $($result.Output)"
+    Assert (-not $result.Output.Contains('wrong-token-value')) 'The token was printed.'
+    $case = New-Case $manifest $values 'Renamed'
+    $result = Invoke-Script $case $token @('-Repository', $repository)
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match "cannot see a Bitwarden project named 'Sample.App'. It sees: Other, Renamed") "A missing project was not reported: $($result.Output)"
+    $checks++
+
+    # No token and no terminal to ask in.
+    $case = New-Case $manifest $values
+    $result = Invoke-Script $case '' @('-Repository', $repository)
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'Set BWS_ACCESS_TOKEN') "A missing token was not refused: $($result.Output)"
+    $checks++
+
+    # Manifest checks: an unknown field, a bad name, a duplicate, an unknown target, and ServerUrl reaching bws.
+    foreach ($bad in @(
+            @{ Change = { param($m) $m['Secrets'][0]['Nmae'] = 'X' }; Error = "unknown field 'Nmae'" }
+            @{ Change = { param($m) $m['Secrets'][0]['Name'] = 'lower_case' }; Error = 'must be upper case' }
+            @{ Change = { param($m) $m['Secrets'][1]['Name'] = 'STACK_PASSWORD' }; Error = 'STACK_PASSWORD is listed twice' }
+            @{ Change = { param($m) $m['Secrets'][0]['Target'] = 'Vault' }; Error = 'Target must be one of' }
+            @{ Change = { param($m) $m['Secrets'][0]['Name'] = 'BWS_ACCESS_TOKEN' }; Error = "the store's own token" }
+            @{ Change = { param($m) $m['Store'].Remove('Project') }; Error = 'Store.Project names the Bitwarden project' }
+            @{ Change = { param($m) $m['Store']['ServerUrl'] = 'http://vault.example' }; Error = 'must be an https:// address' }
+        )) {
+        $copy = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable
+        & $bad.Change $copy
+        $case = New-Case $copy $values
+        $result = Invoke-Script $case $token @('-Repository', $repository)
+        Assert ($result.ExitCode -ne 0 -and $result.Output.Contains($bad.Error)) "Expected '$($bad.Error)': $($result.Output)"
+        Assert (-not (Get-Call $case 'bws')) "The store was read despite '$($bad.Error)'."
+    }
+    $copy = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable
+    $copy['Store']['ServerUrl'] = 'https://vault.bitwarden.eu/'
+    $case = New-Case $copy $values
+    $result = Invoke-Script $case $token @('-Repository', $repository)
+    Assert ($result.ExitCode -eq 0) "ServerUrl failed: $($result.Output)"
+    Assert (-not ((Get-Call $case 'bws') | Where-Object { $_ -notmatch 'server=https://vault.bitwarden.eu$' })) 'ServerUrl did not reach bws.'
+    $checks++
+}
+finally {
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    $resolved = (Resolve-Path -LiteralPath $scratch).Path
+    if ([IO.Path]::GetDirectoryName($resolved).TrimEnd('\', '/') -eq $temp.TrimEnd('\', '/') -and
+        [IO.Path]::GetFileName($resolved) -match '^automation-check-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}
+Write-Host "Repository secrets checks passed ($checks cases)."
+exit 0

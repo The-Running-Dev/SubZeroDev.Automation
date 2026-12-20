@@ -27,7 +27,7 @@ Every app deploys through the Infra dispatch GitHub App. The workflow mints its 
 
 A variable missing from the User scope is read from the current process, so one set in this session for a single run also works.
 
-`STACK_SECRETS` is not set here. It holds the app's own passwords and keys, differs per app, and is written by the app's own setup script (Adventures: `deploy/move-settings-to-ci.ps1 -Apply`). The `infrastructure-approval` environment, which holds no secrets, is also left to that script.
+`STACK_SECRETS` is not set here. It holds the app's own passwords and keys, differs per app, and is written by the app's own Settings Bootstrap workflow. An app's own secrets are moving to Bitwarden Secrets Manager instead, one project per app: see [Repository Secrets](repository-secrets.md).
 
 ## Run It
 
