@@ -164,12 +164,18 @@ function Switch-GuestDesktop($session, [guid]$id, [pscredential]$admin, [pscrede
     }
 }
 
-function Set-GuestShiftState([guid]$id, [bool]$down, [bool]$allowReset = $false) {
+function Set-GuestShiftState([guid]$id, [bool]$down, [bool]$allowReset = $false, [bool]$refresh = $false) {
     try {
         # Reacquire after reboot; never reuse an instance from the previous boot.
         $keyboard = Get-CimAssociatedInstance -InputObject (Get-VirtualComputer $id) -ResultClassName Msvm_Keyboard
         $state = Invoke-VirtualMethod $keyboard IsKeyPressed @{ keyCode = [uint32]0xA0 }
-        if ([bool]$state.keyState -ne $down) {
+        # Windows resets keyboard state during boot independently of Hyper-V's
+        # IsKeyPressed state. A new edge is needed even when the host still
+        # reports Shift held. Ordinary sign-ins never take this input path.
+        if ($refresh -and $down -and [bool]$state.keyState) {
+            $null = Invoke-VirtualMethod $keyboard ReleaseKey @{ keyCode = [uint32]0xA0 }
+        }
+        if (($refresh -and $down) -or [bool]$state.keyState -ne $down) {
             $method = if ($down) { 'PressKey' } else { 'ReleaseKey' }
             $null = Invoke-VirtualMethod $keyboard $method @{ keyCode = [uint32]0xA0 }
         }
@@ -224,7 +230,7 @@ function Switch-GuestDesktopCore($session, [guid]$id, [pscredential]$admin, [psc
             $quiet = $null
             while ($timer.Elapsed.TotalMinutes -lt 8) {
                 if ($holdShift) {
-                    if (-not (Set-GuestShiftState $id $true $true)) {
+                    if (-not (Set-GuestShiftState $id $true $true $true)) {
                         $quiet = $null
                         Start-Sleep -Seconds 1
                         continue
