@@ -54,7 +54,11 @@ try {
     }
     & {
         # Exercise the actual guest XML/account/time filter, not the state mock above.
-        function Invoke-Command { param($Session,$ArgumentList,$ScriptBlock) & $ScriptBlock @ArgumentList }
+        function Invoke-Command { param($Session,$ArgumentList,$ScriptBlock)
+            $transported = [Management.Automation.PSSerializer]::Deserialize(
+                [Management.Automation.PSSerializer]::Serialize($ArgumentList))
+            & $ScriptBlock @transported
+        }
         function Get-CimInstance { [pscustomobject]@{LastBootUpTime=[datetime]::UtcNow} }
         function Get-WinEvent { param($FilterHashtable,$ErrorAction)
             if ($FilterHashtable.Id -ne 23) {throw 'Expected native successful-logoff event 23.'}
