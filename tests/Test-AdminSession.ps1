@@ -156,6 +156,18 @@ try {
     Assert ($run.ExitCode -eq 0 -and $run.Calls.Count -eq 0) "-WhatIf ran something: $($run.Calls -join '; ') $($run.Output)"
     Assert ($run.Output -like '*Get a token*') '-WhatIf did not list the steps.'
 
+    # Prepare runs first, and a Prepare that fails opens nothing and closes nothing.
+    $repository = New-Repository
+    $null = Write-Config $repository -Edit { param($c) $c.Prepare = @{ Command = @('./tools/step.ps1', 'prepare') } }
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $run = Invoke-Session $repository
+    Assert ($run.ExitCode -eq 0 -and $run.Calls[0] -like 'step prepare *' -and $run.Calls[1] -like 'session open *') "Prepare did not run first: $($run.Calls -join '; ')"
+    $repository = New-Repository
+    $null = Write-Config $repository -Edit { param($c) $c.Prepare = @{ Command = @('./tools/step.ps1', 'fail') } }
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $run = Invoke-Session $repository
+    Assert ($run.ExitCode -ne 0 -and $run.Calls.Count -eq 1 -and $run.Calls[0] -like 'step fail *') "A failing Prepare opened or closed something: $($run.Calls -join '; ') $($run.Output)"
+
     # A failing step still closes the session, and the run fails.
     $repository = New-Repository
     $null = Write-Config $repository -Edit { param($c) $c.Steps = @(@{ Name = 'Boom'; Run = @('./tools/step.ps1', 'fail') }) }
@@ -195,6 +207,7 @@ try {
         @{ Name = 'missing variable source'; Edit = { param($c) $c.Variables = @{ adminPassword = @{ Env = 'ADMIN_SESSION_TEST_UNSET'; File = 'nope.key' } } }; Message = '*Variables.adminPassword: no value*' }
         @{ Name = 'two sources'; Edit = { param($c) $c.Variables = @{ both = @{ Value = 'x'; Command = @('./tools/password.ps1') } } }; Message = '*Variables.both takes either a Command*' }
         @{ Name = 'missing var-file'; Edit = { param($c) $c.Steps[4].SetJson.Path = 'work/none.json' }; Message = '*none.json does not exist*' }
+        @{ Name = 'placeholder in Prepare'; Edit = { param($c) $c.Prepare = @{ Command = @('./tools/step.ps1', '{label}') } }; Message = '*Prepare uses {label}*' }
         @{ Name = 'no steps'; Edit = { param($c) $c.Steps = @() }; Message = '*Steps must be a list*' }
     )
     foreach ($case in $cases) {

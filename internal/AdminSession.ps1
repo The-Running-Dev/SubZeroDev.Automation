@@ -4,7 +4,7 @@
 # messages name a variable, never its value.
 . (Join-Path $PSScriptRoot 'Settings.ps1')
 
-$adminSessionFields = @('SchemaVersion', 'Name', 'LabelPrefix', 'BaseUrl', 'Open', 'Close', 'Variables', 'Environment', 'Steps')
+$adminSessionFields = @('SchemaVersion', 'Name', 'LabelPrefix', 'BaseUrl', 'Prepare', 'Open', 'Close', 'Variables', 'Environment', 'Steps')
 $adminSessionVariableFields = @('Value', 'Env', 'File', 'Prompt', 'Command', 'Secret')
 $adminSessionStepFields = @('Name', 'Run', 'WorkingDirectory', 'Request', 'SetJson')
 $adminSessionRequestFields = @('Method', 'Url', 'Form', 'Json', 'Headers', 'Save')
@@ -60,8 +60,9 @@ function Read-AdminSessionFile([string]$Path) {
     }
     if ($config.LabelPrefix -notmatch '^[a-z0-9-]*$') { throw "${Path}: LabelPrefix may hold only lowercase letters, digits and hyphens." }
     if (-not $config.BaseUrl) { throw "${Path}: BaseUrl is required, for example https://{label}.example.com." }
-    foreach ($phase in 'Open', 'Close') {
+    foreach ($phase in 'Prepare', 'Open', 'Close') {
         $block = Get-OptionalObject $data $phase $adminSessionCommandFields $Path
+        if (-not $block -and $phase -eq 'Prepare') { $config[$phase] = $null; continue }
         if (-not $block) { throw "${Path}: $phase is required." }
         $entry = [ordered]@{ Command = (Get-CommandList $block['Command'] "${Path}: $phase.Command"); WorkingDirectory = (Get-Setting $block 'WorkingDirectory' $Path); Verify = $null }
         $verify = Get-OptionalObject $block 'Verify' $adminSessionVerifyFields "${Path}: $phase"
@@ -156,11 +157,12 @@ function Read-AdminSessionFile([string]$Path) {
     foreach ($name in $config.Variables.Keys) { $null = $defined.Add($name) }
     $texts = @{
         BaseUrl = @($config.BaseUrl)
+        Prepare = @($(if ($config.Prepare) { $config.Prepare.Command }))
         Open    = @($config.Open.Command)
         Close   = @($config.Close.Command + $(if ($config.Close.Verify) { $config.Close.Verify.Url }))
     }
     foreach ($phase in $texts.Keys) {
-        $allowed = $phase -eq 'BaseUrl' ? @('label') : $defined
+        $allowed = $phase -eq 'BaseUrl' ? @('label') : ($phase -eq 'Prepare' ? @() : $defined)
         foreach ($name in $texts[$phase] | ForEach-Object { Get-Placeholder $_ }) {
             if ($name -notin $allowed) { throw "${Path}: $phase uses {$name}, which is not defined there." }
         }
@@ -214,7 +216,7 @@ function Test-AdminSessionInput($Config, [string]$Root, [bool]$CanPrompt) {
             "Variables.${name}: no value from $($tried -join ', or ')."
         }
     }
-    foreach ($phase in 'Open', 'Close') {
+    foreach ($phase in 'Prepare', 'Open', 'Close' | Where-Object { $Config.$_ }) {
         $problem = Test-CommandStart $Config.$phase.Command $Root $Config.$phase.WorkingDirectory
         if ($problem) { "${phase}: $problem" }
     }
