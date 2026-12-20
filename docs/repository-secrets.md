@@ -1,0 +1,99 @@
+# Repository Secrets
+
+[Back to the README](../README.md)
+
+An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC and not only in GitHub, where a secret can be written but never read back. The repository lists the secrets it needs in `.github/secrets.json`. Each one's value is entered once in Bitwarden, from any device, under the same name after the repository's prefix: `ADVENTURES_DB_PASSWORD` for Adventures' `DB_PASSWORD`. `Sync-RepositorySecrets.ps1` checks the list against the store and copies the secrets that must be GitHub secrets into the repository. The repository's settings workflow reads the rest from the store itself.
+
+## What Stays Manual
+
+Some steps can't be automated, because the value starts outside anything a script can reach:
+
+- **Creating a credential on another service.** A Discord webhook is made in Discord, and a Resend key in Resend's dashboard. Paste each into Bitwarden under the name the manifest gives. The manifest's `Origin` says where each one comes from.
+- **Choosing a value.** An address to notify, for example.
+- **The machine account's token, once per repository.** It is the one secret that can't come from the store, because it is what reads the store. `-SetToken` stores it, and you run it again after rotating the token.
+
+A value that is only random needs none of this. Let OpenTofu generate it (`random_password`, or the app module's `generated`) instead of listing it here.
+
+## Set Up Bitwarden
+
+Once:
+
+1. In Bitwarden Secrets Manager, create the project `SubZeroDev`.
+2. Create a machine account, give it **Can read** on that project and nothing else, and create an access token for it. Copy the token once and keep it until you run the script. Bitwarden never shows it again.
+
+For each repository:
+
+1. Add each secret the manifest lists to the project. Name it `Store.Prefix` followed by the manifest's `Name`, such as `ADVENTURES_INVITE_REQUESTS_DISCORD_WEBHOOK`, and paste the value.
+2. Run the script with `-SetToken` (below). It asks for the token, or reads `BWS_ACCESS_TOKEN`.
+
+All repositories share the project and the token, which fits Secrets Manager's free plan (3 projects, 3 machine accounts). The cost is that the token can read every app's secrets, so a token leaked from any one repository exposes them all. On a paid plan, give each repository its own project and machine account, drop `Prefix`, and one leaked token exposes one repository. The script only ever reads the keys with its own prefix.
+
+## Before You Run It
+
+- Use PowerShell 7.6 or later.
+- Install `bws`, [Bitwarden's Secrets Manager CLI](https://bitwarden.com/help/secrets-manager-cli/), on PATH.
+- Sign in with `gh auth login` as an admin of the repository.
+- Run it from the repository's checkout, where `.github/secrets.json` is.
+
+## Run It
+
+Check the store against the manifest and list what would change, without changing anything:
+
+```powershell
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures -WhatIf
+```
+
+The first time, store the token as well, then start the settings workflow:
+
+```powershell
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures -SetToken -StartWorkflow
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `-Repository` | required | The repository the manifest belongs to, as `owner/name` |
+| `-ManifestPath` | `.github/secrets.json` | The manifest, relative to the current folder |
+| `-SetToken` | | Also stores the machine account's token as the environment secret `Store.TokenSecret` |
+| `-StartWorkflow` | | Starts the manifest's `Workflow` when the rest is done |
+| `-WhatIf` | | Runs every check, prints the report and lists what would change, without changing anything |
+
+The token comes from the `BWS_ACCESS_TOKEN` User environment variable, then the process one, then a masked prompt.
+
+## The File
+
+[examples/secrets.json](../examples/secrets.json) is a complete one. Every field name is case-sensitive and an unknown field is an error.
+
+| Field | Meaning |
+|---|---|
+| `SchemaVersion` | Required. `1` |
+| `Store.Project` | Required. The Bitwarden project's name, such as `SubZeroDev`. The token must be able to read it |
+| `Store.Prefix` | What this repository's secret names start with in the project, such as `ADVENTURES_`. Upper case, ending in `_`. Keys without it are ignored, so repositories can share a project |
+| `Store.ServerUrl` | The Bitwarden server, such as `https://vault.bitwarden.eu` for an EU account. Leave it out for bitwarden.com |
+| `Store.TokenSecret` | The environment secret the token is stored as. `BWS_ACCESS_TOKEN` |
+| `Store.Environment` | The GitHub environment for the token and for `Environment` secrets. `infrastructure` |
+| `Workflow` | The workflow `-StartWorkflow` starts, usually `Settings` |
+| `Secrets` | Required, a list. Each entry has `Name`, and optionally `Target`, `Required` and `Origin` |
+
+Each entry of `Secrets`:
+
+| Field | Meaning |
+|---|---|
+| `Name` | Required. Upper case letters, digits and underscores. It's the secret's name in GitHub and in the stack, and, after `Store.Prefix`, in Bitwarden |
+| `Target` | `Stack` (the default): the settings workflow reads it from the store and passes it to the stack, so nothing is copied to GitHub. `Environment`: copied to a secret of `Store.Environment`. `Repository`: copied to a repository secret |
+| `Required` | `true` by default. A required secret missing from the store stops the run, and the settings workflow, by name |
+| `Origin` | Where the value comes from, shown when it is missing |
+
+## What It Does
+
+1. Reads and checks the manifest, then reads the token.
+2. Checks it can read the repository's environments, finds the project by name among those the token can read, and lists its secrets with this repository's prefix.
+3. Prints a report of every listed secret by name, whether it is required, and whether the store holds it. It also names the secrets in the store that the manifest doesn't list. A required secret that is missing stops the run here, so nothing has been written.
+4. With `-SetToken`, creates the environment if it is missing, lets `main` deploy to it, and stores the token.
+5. Copies each `Environment` and `Repository` secret the store holds, piping each value to `gh secret set` on standard input, then checks each one is listed.
+6. With `-StartWorkflow`, starts the workflow.
+
+No value is printed, and none is put on a command line. bws gets the token through its environment, and its error output is dropped.
+
+## In the Settings Workflow
+
+A repository's settings workflow reads its `Stack` secrets from the same store on every run, with the same manifest and the token `-SetToken` stored. It fails by name when a required one is missing, so a missing secret is found before the plan. SubZeroDev.Adventures' `deploy/README.md`, "Secrets in Bitwarden", shows how. After you change a value in Bitwarden, run the workflow, or let its schedule pick the change up.
