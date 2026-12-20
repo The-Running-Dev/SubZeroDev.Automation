@@ -239,3 +239,5 @@ finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host 'Admin session checks passed.'
+# The last child run failed on purpose; its exit code must not become this script's.
+exit 0
