@@ -8,6 +8,9 @@ tunnel route to an identity provider, so the whole procedure is one command rath
 .DESCRIPTION
 Run it from the repository the session belongs to. The file (by default .github/admin-session.json) says:
 
+- Prepare (optional): a command run before anything opens, such as `tofu init`, so a stale module cache
+  cannot fail the open and the close alike. It runs first, takes no placeholders, and if it fails nothing
+  was opened, so nothing is closed.
 - Open and Close: the commands that open and close the session. Open gets a fresh, unguessable {label}
   (LabelPrefix and 12 random lowercase letters and digits). Close runs in a `finally`, so a failed step still
   closes the session; Close.Verify then checks that the session's address no longer answers.
@@ -55,7 +58,9 @@ $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedire
 $problems = @(Test-AdminSessionInput $config $root $interactive)
 if ($problems) { throw "$path cannot run:`n  - $($problems -join "`n  - ")" }
 
-$list = @("Open the session ($($config.Open.Command -join ' '))")
+$list = @()
+if ($config.Prepare) { $list += "Prepare ($($config.Prepare.Command -join ' '))" }
+$list += "Open the session ($($config.Open.Command -join ' '))"
 $list += $config.Steps | ForEach-Object { "$($_.Name) ($($_.Kind))" }
 $list += "Close the session ($($config.Close.Command -join ' ')), and check that it is closed"
 if (-not $PSCmdlet.ShouldProcess($config.Name, "Open, run $($config.Steps.Count) steps, close")) {
@@ -63,9 +68,18 @@ if (-not $PSCmdlet.ShouldProcess($config.Name, "Open, run $($config.Steps.Count)
     return
 }
 
-# Every variable is read before the session opens, so a missing value cannot leave one open.
 $values = [ordered]@{}
 $secrets = [Collections.Generic.List[string]]::new()
+function Expand-Command([string[]]$Command) { @($Command | ForEach-Object { Expand-Placeholder $_ $values }) }
+function Get-Folder([string]$WorkingDirectory) { $WorkingDirectory ? (Resolve-SettingPath $WorkingDirectory $root) : $root }
+
+# Prepare comes first, before a variable's command runs: a stale `tofu init` fails those too.
+if ($config.Prepare) {
+    Write-Host "$($config.Name): preparing"
+    Invoke-CommandStep $config.Prepare.Command (Get-Folder $config.Prepare.WorkingDirectory) $root $secrets
+}
+
+# Every variable is read before the session opens, so a missing value cannot leave one open.
 foreach ($name in $config.Variables.Keys) {
     $variable = $config.Variables[$name]
     $values[$name] = Resolve-AdminSessionVariable $name $variable $root $values
@@ -79,9 +93,6 @@ foreach ($step in $config.Steps | Where-Object { $_.Kind -eq 'SetJson' }) {
     try { $file = Resolve-SettingPath (Expand-Placeholder $step.SetJson.Path $values) $root } catch { continue }
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "$($step.Name): $file does not exist." }
 }
-
-function Expand-Command([string[]]$Command) { @($Command | ForEach-Object { Expand-Placeholder $_ $values }) }
-function Get-Folder([string]$WorkingDirectory) { $WorkingDirectory ? (Resolve-SettingPath $WorkingDirectory $root) : $root }
 
 $saved = @{}
 $failure = $null
