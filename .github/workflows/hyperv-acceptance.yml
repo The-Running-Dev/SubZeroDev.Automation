@@ -132,3 +132,5 @@ jobs:
             ${{ env.VM_RESULTS }}/*.zip
             ${{ env.VM_RESULTS }}/*/run.json
           if-no-files-found: warn
+          # VM diagnostics are acceptance evidence, not temporary build handoffs.
+          retention-days: 90
