@@ -420,7 +420,41 @@ try {
     }
 
     & {
+        # Execute the real guest accessibility block. Repeated Hyper-V key
+        # edges must not open Sticky Keys or change the user's saved setting.
+        function Invoke-Command { param($Session,[object[]]$ArgumentList,$ScriptBlock) & $ScriptBlock @ArgumentList }
+        function Test-Path { param($LiteralPath) $true }
+        function Get-ItemProperty { param($Path) [pscustomobject]$script:accessRegistry[$Path] }
+        function Get-Item {
+            param($Path)
+            $key=[pscustomobject]@{ Path=$Path }
+            $key | Add-Member ScriptMethod GetValue { param($Name,$Default,$Options) $script:accessRegistry[$this.Path][$Name] }
+            $key | Add-Member ScriptMethod GetValueKind { param($Name) [Microsoft.Win32.RegistryValueKind]$script:accessKind }
+            $key
+        }
+        function Set-ItemProperty { param($Path,$Name,$Value,$Type) $script:accessRegistry[$Path][$Name]=$Value }
+        function New-ItemProperty { param($Path,$Name,$Value,$PropertyType,[switch]$Force) $script:accessRegistry[$Path][$Name]=$Value; $script:accessRestoredKind=$PropertyType }
+        function Remove-ItemProperty { param($Path,$Name,$ErrorAction) $script:accessRegistry[$Path].Remove($Name) }
+        $winlogon='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $access='Registry::HKEY_USERS\S-1-5-21-1\Control Panel\Accessibility\StickyKeys'
+        foreach ($case in @(@{ Exists=$true; Value='510'; Kind='String' }, @{ Exists=$true; Value=510; Kind='DWord' }, @{ Exists=$false; Value=$null; Kind='String' })) {
+            $script:accessRegistry=@{ $winlogon=@{}; $access=@{} }; $script:accessKind=$case.Kind
+            if ($case.Exists) { $script:accessRegistry[$access].Flags=$case.Value }
+            Set-GuestShiftAccessibility 'mock' 'S-1-5-21-1'
+            Assert ([int]$script:accessRegistry[$access].Flags -eq (510 -band (-bnot 12))) 'Sticky Keys hotkey/confirmation remained enabled.'
+            Set-GuestShiftAccessibility 'mock' 'S-1-5-21-1'
+            Clear-GuestAutoLogon 'mock'
+            if ($case.Exists) { Assert ($script:accessRegistry[$access].Flags -ceq $case.Value -and $script:accessRestoredKind -eq $case.Kind) 'Accessibility value/type was not restored exactly.' }
+            else { Assert (-not $script:accessRegistry[$access].ContainsKey('Flags')) 'Originally absent accessibility setting survived cleanup.' }
+            Assert (-not $script:accessRegistry[$winlogon].ContainsKey('AutomationStickyKeysBackup')) 'Accessibility backup survived successful restoration.'
+        }
+        $script:accessRegistry=@{ $winlogon=@{}; $access=@{Flags='511'} }
+        Set-GuestShiftAccessibility 'mock' 'S-1-5-21-1'
+        Assert ($script:accessRegistry[$access].Flags -ceq '511' -and -not $script:accessRegistry[$winlogon].Count) 'An enabled accessibility feature was changed.'
+    }
+    & {
         $script:shiftEvents=[Collections.Generic.List[string]]::new()
+        function Set-GuestShiftAccessibility { param($Session,$Sid) }
         function Start-GuestShiftRefresh { param($Id) 'fixture-worker' }
         function Stop-GuestShiftRefresh {
             param($Worker)
@@ -477,6 +511,7 @@ try {
         # A PowerShell Direct connection can block across boot. Keyboard input
         # must continue independently before Guardian makes its one-shot check.
         $trace = Join-Path $scratch 'shift-during-connect.txt'
+        function Set-GuestShiftAccessibility { param($Session,$Sid) }
         $literal = $trace.Replace("'", "''")
         $mock = @"
 param([guid]`$Id,[bool]`$Down,[bool]`$AllowReset=`$false,[bool]`$Refresh=`$false)
