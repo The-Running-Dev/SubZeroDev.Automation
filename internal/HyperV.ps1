@@ -768,6 +768,12 @@ function Invoke-ScenarioStep($session, [guid]$id, [string]$root, [string]$direct
         $result.FailureKind = $null
     } catch {
         $result.Error = $_.Exception.Message
+        $result.ErrorDetail = [ordered]@{
+            ExceptionType = $_.Exception.GetType().FullName
+            FullyQualifiedErrorId = $_.FullyQualifiedErrorId
+            ScriptStackTrace = $_.ScriptStackTrace
+            PositionMessage = $_.InvocationInfo.PositionMessage
+        }
         try { Save-VirtualScreen $virtual (Join-Path $hostEvidence 'failure.png') }
         catch { $result.ScreenshotError = $_.Exception.Message }
     } finally {
