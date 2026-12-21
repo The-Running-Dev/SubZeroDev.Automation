@@ -250,7 +250,16 @@ function Stop-GuestShiftRefresh($worker) {
 function Set-GuestShiftState([guid]$id, [bool]$down, [bool]$allowReset = $false, [bool]$refresh = $false) {
     try {
         # Reacquire after reboot; never reuse an instance from the previous boot.
-        $keyboard = Get-CimAssociatedInstance -InputObject (Get-VirtualComputer $id) -ResultClassName Msvm_Keyboard
+        $computer = Get-VirtualComputer $id
+        if (-not $computer) {
+            if ($allowReset) { return $false }
+            throw 'The target VM computer is unavailable for keyboard input.'
+        }
+        $keyboard = Get-CimAssociatedInstance -InputObject $computer -ResultClassName Msvm_Keyboard
+        if (-not $keyboard) {
+            if ($allowReset) { return $false }
+            throw 'The target VM keyboard is unavailable for keyboard input.'
+        }
         $state = Invoke-VirtualMethod $keyboard IsKeyPressed @{ keyCode = [uint32]0xA0 }
         # Windows resets keyboard state during boot independently of Hyper-V's
         # IsKeyPressed state. A new edge is needed even when the host still
