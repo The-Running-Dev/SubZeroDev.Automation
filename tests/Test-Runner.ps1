@@ -535,6 +535,40 @@ return `$true
     }
 
     & {
+        # Hyper-V can temporarily return no VM or keyboard instance during a
+        # reboot. Neither absence is proof that Shift reached the guest.
+        function Get-VirtualComputer {
+            param($Id)
+            if ($script:missingInput -eq 'provider-error') { throw 'provider failed' }
+            if ($script:missingInput -ne 'computer') { 'fixture-vm' }
+        }
+        function Get-CimAssociatedInstance {
+            param([Parameter(Mandatory)][ValidateNotNull()]$InputObject,$ResultClassName)
+            Assert ($InputObject -eq 'fixture-vm') 'Wrong VM queried for its keyboard.'
+            if ($script:missingInput -ne 'keyboard') { 'fixture-keyboard' }
+        }
+        function Invoke-VirtualMethod {
+            param([Parameter(Mandatory)][ValidateNotNull()]$Target,$Method,$Arguments)
+            Assert ($Target -eq 'fixture-keyboard') 'Wrong keyboard received input.'
+            $script:keyboardCalls++
+            [pscustomobject]@{ keyState=$false }
+        }
+        foreach ($missing in 'computer','keyboard') {
+            $script:missingInput=$missing; $script:keyboardCalls=0
+            Assert (-not (Set-GuestShiftState ([guid]::Empty) $true $true $true)) "Missing $missing counted as a held key."
+            Assert ($script:keyboardCalls -eq 0) 'A missing input device received a key method.'
+            $fault=try { Set-GuestShiftState ([guid]::Empty) $true; $null } catch { $_.Exception.Message }
+            Assert ($fault -like "*VM $missing is unavailable*") 'Initial input-device absence was ignored or obscured.'
+        }
+        $script:missingInput='available'; $script:keyboardCalls=0
+        Assert (Set-GuestShiftState ([guid]::Empty) $true $true $true) 'The keyboard was not reacquired after reboot.'
+        Assert ($script:keyboardCalls -eq 2) 'The recovered keyboard did not receive a state query and key press.'
+        $script:missingInput='provider-error'
+        $fault=try { Set-GuestShiftState ([guid]::Empty) $true $true $true; $null } catch { $_.Exception.Message }
+        Assert ($fault -eq 'provider failed') 'A provider exception was treated as transient input absence.'
+    }
+
+    & {
         function Get-VirtualComputer { param($Id) 'fixture-vm' }
         function Get-CimAssociatedInstance { param($InputObject,$ResultClassName) 'fixture-keyboard' }
         function Invoke-CimMethod { param($InputObject,$MethodName,$Arguments) [pscustomobject]@{ ReturnValue=$script:keyboardCode } }
