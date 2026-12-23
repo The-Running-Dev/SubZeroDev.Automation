@@ -166,6 +166,21 @@ function Get-Stored([string]$Log, [string]$Path) {
 
 $checks = 0
 try {
+    # Without PrivateKeyPath or <slug>.pem, the newest key under GitHub's download name is used.
+    $log = New-Remote
+    $userHome = New-Folder 'home'
+    $keys = New-Item -ItemType Directory (Join-Path $userHome '.keys')
+    $newest = Join-Path $keys 'sample-releases.2026-12-12.private-key.pem'
+    Copy-Item -LiteralPath (New-AppKey) -Destination $newest
+    Copy-Item -LiteralPath (New-AppKey) -Destination (Join-Path $keys 'sample-releases.2026-01-01.private-key.pem')
+    $savedHome = $env:HOME, $env:USERPROFILE
+    $env:HOME = $env:USERPROFILE = $userHome
+    try { $result = Invoke-Script $log (New-App @{ PrivateKeyPath = $null }) }
+    finally { $env:HOME, $env:USERPROFILE = $savedHome }
+    Assert ($result.ExitCode -eq 0) "A setup from the downloaded key failed: $($result.Output)"
+    Assert ((Get-Stored $log 'secrets/release/RELEASE_APP_PRIVATE_KEY') -eq (Get-Content -LiteralPath $newest -Raw)) 'The newest downloaded key was not stored.'
+    $checks++
+
     # First setup: the environment is created for main, the private key is stored as it is through stdin and
     # backed up, the client ID read from GitHub is stored as a variable, and the installation is checked.
     $log = New-Remote
