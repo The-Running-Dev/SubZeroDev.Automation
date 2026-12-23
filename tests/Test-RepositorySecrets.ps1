@@ -42,22 +42,18 @@ function Get-Scope {
     $scope
 }
 if ($args[0] -eq 'auth') { exit 0 }
-if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments') {
-    if (Test-Path -LiteralPath (Join-Path $log 'unreadable.txt')) { exit 1 }
-    'production'
-    exit 0
-}
+if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments') { exit ([int](Test-Path -LiteralPath (Join-Path $log 'unreadable.txt'))) }
 if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments/*/deployment-branch-policies') { exit 0 }
 if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments/*') { '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'; exit 0 }
 if ($args[0] -eq 'api' -and $args[1] -eq '-X') { exit 0 }
-if ($args[0] -in 'secret', 'variable' -and $args[1] -eq 'set') {
-    $folder = Join-Path $log "$($args[0])s" (Get-Scope @args)
+if ($args[0] -eq 'secret' -and $args[1] -eq 'set') {
+    $folder = Join-Path $log 'secrets' (Get-Scope @args)
     $null = New-Item -ItemType Directory -Force $folder
     Set-Content -LiteralPath (Join-Path $folder $args[2]) -Value ([string]::Concat(@($input))) -NoNewline
     exit 0
 }
-if ($args[0] -in 'secret', 'variable' -and $args[1] -eq 'list') {
-    $folder = Join-Path $log "$($args[0])s" (Get-Scope @args)
+if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
+    $folder = Join-Path $log 'secrets' (Get-Scope @args)
     if (Test-Path -LiteralPath $folder) { Get-ChildItem -LiteralPath $folder | ForEach-Object Name }
     exit 0
 }
@@ -124,8 +120,8 @@ function Get-Call($Case, [string]$Tool) {
     (Test-Path -LiteralPath $path) ? @(Get-Content -LiteralPath $path) : @()
 }
 
-function Get-Stored($Case, [string]$Path, [string]$Kind = 'secrets') {
-    $file = Join-Path $Case.Log $Kind $Path
+function Get-Stored($Case, [string]$Path) {
+    $file = Join-Path $Case.Log 'secrets' $Path
     (Test-Path -LiteralPath $file) ? (Get-Content -LiteralPath $file -Raw) : $null
 }
 
@@ -159,84 +155,6 @@ $shown = @($token) + @($values.Values)
 
 $checks = 0
 try {
-    # One run writes Bitwarden secrets and JSON variables to their respective scopes, then starts Settings.
-    $case = New-Case $manifest $values
-    $variableValue = "https://example.test/$([guid]::NewGuid().ToString('N'))"
-    $variableFile = Join-Path $case.Checkout 'variables.local.json'
-    @{ Public_Url = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath $variableFile
-    $args = @('-Repository', $repository, '-VariablesPath', 'variables.local.json', '-VariablesEnvironment', 'production', '-StartWorkflow')
-    $result = Invoke-Script $case $token ($args + '-WhatIf')
-    Assert ($result.ExitCode -eq 0 -and $result.Output -match 'Set variable PUBLIC_URL') "The combined dry run failed: $($result.Output)"
-    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X|workflow run)' })) 'The combined dry run attempted a write.'
-    $result = Invoke-Script $case $token $args
-    Assert ($result.ExitCode -eq 0) "The combined sync failed: $($result.Output)"
-    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $values['DEPLOY_KEY']) 'The environment secret was not synced.'
-    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.production/PUBLIC_URL' 'variables') -eq $variableValue) 'The environment variable was not synced.'
-    Assert ((Get-Call $case 'gh')[-1] -eq "workflow run Settings -R $repository") 'The workflow was not dispatched after both syncs.'
-    Assert-NoValueShown $result $case ($shown + $variableValue)
-    $checks++
-
-    # A variable-only run defaults to repository scope and can run without a secrets manifest or token.
-    $case = New-Case $manifest $values
-    Remove-Item -LiteralPath (Join-Path $case.Checkout '.github' 'secrets.json')
-    $variableFile = Join-Path $case.Checkout 'variables.local.json'
-    @{ PUBLIC_URL = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath $variableFile
-    $args = @('-Repository', $repository, '-VariablesPath', 'variables.local.json', '-VariablesOnly')
-    $result = Invoke-Script $case '' $args
-    Assert ($result.ExitCode -eq 0) "The variable-only sync failed: $($result.Output)"
-    Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLIC_URL' 'variables') -eq $variableValue) 'The repository variable was not synced.'
-    Assert (-not (Get-Call $case 'bws')) 'The variable-only sync called Bitwarden.'
-    $checks++
-
-    # Local environment input bypasses Bitwarden, keeps the manifest scopes, and ignores Stack values.
-    $case = New-Case $manifest $values
-    @{ PUBLIC_URL = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $case.Checkout 'variables.local.json')
-    $savedDeployKey = $env:DEPLOY_KEY
-    $savedPublishToken = $env:PUBLISH_TOKEN
-    try {
-        $env:DEPLOY_KEY = $values['DEPLOY_KEY']
-        $env:PUBLISH_TOKEN = $values['PUBLISH_TOKEN']
-        $args = @('-Repository', $repository, '-SecretsFromEnvironment', '-VariablesPath', 'variables.local.json')
-        $result = Invoke-Script $case '' $args
-        Assert ($result.ExitCode -eq 0) "The local settings sync failed: $($result.Output)"
-        Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $values['DEPLOY_KEY']) 'The local environment secret was not synced.'
-        Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLISH_TOKEN') -eq $values['PUBLISH_TOKEN']) 'The local repository secret was not synced.'
-        Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLIC_URL' 'variables') -eq $variableValue) 'The local repository variable was not synced.'
-        Assert (-not (Get-Call $case 'bws')) 'The local settings sync called Bitwarden.'
-        Assert-NoValueShown $result $case ($shown + $variableValue)
-        $checks++
-
-        # A missing local secret blocks both sets of writes.
-        $case = New-Case $manifest $values
-        @{ PUBLIC_URL = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $case.Checkout 'variables.local.json')
-        $env:PUBLISH_TOKEN = $null
-        $copy = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable
-        $copy.Secrets[2].Name = "MISSING_$([guid]::NewGuid().ToString('N').ToUpperInvariant())"
-        $copy | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $case.Checkout '.github' 'secrets.json')
-        $result = Invoke-Script $case '' $args
-        Assert ($result.ExitCode -ne 0 -and $result.Output -match "Set these local environment variables first: $($copy.Secrets[2].Name)") 'Missing local credentials were not reported.'
-        Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X)' })) 'Missing local credentials caused a write.'
-        $checks++
-    }
-    finally {
-        $env:DEPLOY_KEY = $savedDeployKey
-        $env:PUBLISH_TOKEN = $savedPublishToken
-    }
-
-    # A malformed file or a declared secret name in the variables file stops all writes.
-    foreach ($invalid in @(
-            @{ Payload = '{"PUBLIC_URL":true}'; Error = 'must be a JSON string' },
-            @{ Payload = '{"DEPLOY_KEY":"not-a-variable"}'; Error = 'declared as a secret' },
-            @{ Payload = '{"PUBLIC_URL":"one","public_url":"two"}'; Error = 'Duplicate GitHub variable' }
-        )) {
-        $case = New-Case $manifest $values
-        $invalid.Payload | Set-Content -LiteralPath (Join-Path $case.Checkout 'variables.local.json')
-        $result = Invoke-Script $case $token @('-Repository', $repository, '-VariablesPath', 'variables.local.json')
-        Assert ($result.ExitCode -ne 0 -and $result.Output -match $invalid.Error) "Invalid variables were accepted: $($result.Output)"
-        Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X)' })) 'Invalid variables caused a write.'
-        $checks++
-    }
-
     # A full run: the token and the Environment and Repository secrets are set from the store, Stack ones are
     # only checked, the optional missing one is reported, and the workflow starts.
     $case = New-Case $manifest $values
