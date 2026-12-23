@@ -50,6 +50,9 @@ jobs:
       - name: Settings deploy checks
         shell: pwsh
         run: ./tests/Test-SettingsDeploy.ps1
+      - name: App deploy checks
+        shell: pwsh
+        run: ./tests/Test-AppDeploy.ps1
       - name: Repository secrets checks
         shell: pwsh
         run: ./tests/Test-RepositorySecrets.ps1
