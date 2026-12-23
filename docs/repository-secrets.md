@@ -1,4 +1,4 @@
-# Repository Secrets
+# Repository Secrets and Variables
 
 [Back to the README](../README.md)
 
@@ -8,7 +8,7 @@ An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC a
 
 Some steps can't be automated, because the value starts outside anything a script can reach:
 
-- **Creating a credential on another service.** A Discord webhook is made in Discord, and a Resend key in Resend's dashboard. Paste each into Bitwarden under the name the manifest gives. The manifest's `Origin` says where each one comes from.
+- **Creating a credential on another service.** A Discord webhook is made in Discord, and a Resend key in Resend's dashboard. The manifest's `Origin` says where each comes from. Put it in Bitwarden or import it using the manifest's name.
 - **Choosing a value.** An address to notify, for example.
 - **The machine account's token, once per repository.** It is the one secret that can't come from the store, because it is what reads the store. `-SetToken` stores it, and you run it again after rotating the token.
 
@@ -53,13 +53,58 @@ The first time, store the token as well, then start the settings workflow:
 |---|---|---|
 | `-Repository` | required | The repository the manifest belongs to, as `owner/name` |
 | `-ManifestPath` | `.github/secrets.json` | The manifest, relative to the current folder |
+| `-VariablesPath` | | Local JSON file containing GitHub Actions variable names and values |
+| `-VariablesEnvironment` | | GitHub environment to write the variables to. Omit for repository variables |
+| `-VariablesOnly` | | Run with the local variables file and skip the Bitwarden sync |
+| `-ImportSecretsFromEnvironment` | | Update Bitwarden from local environment variables before syncing GitHub |
+| `-LocalSecretsPath` | | Import a private local JSON file of secret values into Bitwarden before syncing GitHub |
 | `-SetToken` | | Also stores the machine account's token as the environment secret `Store.TokenSecret` |
 | `-StartWorkflow` | | Starts the manifest's `Workflow` when the rest is done |
 | `-WhatIf` | | Runs every check, prints the report and lists what would change, without changing anything |
 
-The token comes from the `BWS_ACCESS_TOKEN` User environment variable, then the process one, then a masked prompt.
+For routine syncs the token comes from the `BWS_ACCESS_TOKEN` User environment variable, then the process one, then a masked prompt. For imports, the process variable takes precedence so a short-lived write token can be used alongside a saved read token.
 
-`-SetToken` also works before the repository has a manifest, such as when the change that adds it hasn't merged yet. It then checks that the token can sign in to Bitwarden, stores it as `BWS_ACCESS_TOKEN` on the `infrastructure` environment, and does nothing else. For an account on another Bitwarden server, set `BWS_SERVER_URL` first.
+On its own, `-SetToken` also works before the repository has a manifest. It checks that the token can sign in to Bitwarden, then stores it as `BWS_ACCESS_TOKEN` on the `infrastructure` environment. For an account on another Bitwarden server, set `BWS_SERVER_URL` first.
+
+## Sync Variables From Local JSON
+
+Put ordinary GitHub Actions variable names and string values in a local JSON object like [examples/variables.json](../examples/variables.json). Keep credentials in Bitwarden or local environment variables. The variables file can go in the app checkout's ignored files. Names are normalized to uppercase. A name from the secrets manifest is rejected when syncing both together. Multi-line values are supported. Omit a trailing line break.
+
+Run one command to sync the secrets and the variables:
+
+```powershell
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 `
+    -Repository The-Running-Dev/SubZeroDev.com `
+    -VariablesPath deploy/contact.variables.local.json `
+    -VariablesEnvironment production
+```
+
+Omit `-VariablesEnvironment` for repository-level variables. The secrets still use the scopes in `.github/secrets.json`. If an explicitly named environment is missing, the script creates it with the existing main-branch deployment policy. Add `-WhatIf` to validate and preview both sets of writes. Use the same command after changing a value.
+
+To sync just variables, add `-VariablesOnly` and omit `-SetToken` and `-StartWorkflow`. This mode needs GitHub CLI access only.
+
+## Import Local Credentials Into Bitwarden
+
+Use a Bitwarden machine token with **Can read, write** access to the manifest's project. Give each local environment variable the same name as its secret in `.github/secrets.json`. Process values take precedence over saved Windows user values. For example, from a SubZeroDev.com checkout:
+
+```powershell
+$env:BWS_ACCESS_TOKEN = Read-Host 'Bitwarden token with project write access' -MaskInput
+$env:CONTACT_CLOUDFLARE_API_TOKEN = Read-Host 'Worker deployment token' -MaskInput
+$env:CONTACT_TURNSTILE_SECRET_KEY = Read-Host 'Turnstile secret key' -MaskInput
+$env:CONTACT_INBOX = Read-Host 'Verified inbox address'
+
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 `
+    -Repository The-Running-Dev/SubZeroDev.com `
+    -ImportSecretsFromEnvironment `
+    -VariablesPath deploy/contact.variables.local.json `
+    -VariablesEnvironment production
+```
+
+For a private local JSON file, use `-LocalSecretsPath <path>` in place of `-ImportSecretsFromEnvironment`. The file is a flat mapping of manifest names to secret strings. Keep it outside the checkout.
+
+The script updates matching Bitwarden entries and creates missing ones using the manifest's project and prefix. It verifies the imported values by reading the project again before it writes GitHub secrets or starts the settings workflow. Entries absent locally keep their Bitwarden values. `Stack` entries are stored in Bitwarden for the settings workflow. `-WhatIf` previews both writes. Run `-SetToken` separately with a read-only token if the repository's settings workflow needs one.
+
+The Bitwarden CLI takes the new value as a process argument on create and edit. The script suppresses the CLI response and prints only names. The GitHub secret sync sends values from Bitwarden on standard input.
 
 ## The File
 
@@ -94,7 +139,7 @@ Each entry of `Secrets`:
 5. Copies each `Environment` and `Repository` secret the store holds, piping each value to `gh secret set` on standard input, then checks each one is listed.
 6. With `-StartWorkflow`, starts the workflow.
 
-No value is printed, and none is put on a command line. bws gets the token through its environment, and its error output is dropped.
+The GitHub sync pipes values on standard input and reports only names. The Bitwarden token reaches `bws` through its environment, and Bitwarden error output is dropped.
 
 ## In the Settings Workflow
 

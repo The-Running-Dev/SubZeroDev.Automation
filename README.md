@@ -37,7 +37,7 @@ The script loads `windows-vm.json` from your current directory. Use `-ScenarioPa
 | [Admin sessions](docs/admin-session.md) | Running a whole admin procedure from a JSON file with `Invoke-AdminSession.ps1`: open a temporary session, run commands, requests and var-file edits that need it, and close it again whatever happens, with secrets kept off the screen |
 | [New app setup](docs/app-deploy.md) | Doing an app repository's one-time deployment setup, secrets and release App together, with `Initialize-AppDeploy.ps1` |
 | [Settings deploys](docs/settings-deploy.md) | Setting the shared OpenTofu credentials on each app repository's `infrastructure` environment from your User environment variables with `Initialize-SettingsDeploy.ps1` |
-| [Repository secrets](docs/repository-secrets.md) | Keeping an app repository's secrets in Bitwarden Secrets Manager: the `.github/secrets.json` list of what it needs, checking the store against it and copying GitHub secrets from it with `Sync-RepositorySecrets.ps1`, and what stays manual |
+| [Repository secrets and variables](docs/repository-secrets.md) | Importing local credentials into Bitwarden and synchronizing GitHub Actions secrets and variables with `Sync-RepositorySecrets.ps1` |
 | [Release packages](docs/release-packages.md) | Building, signing and checking an app's Velopack release with `New-ReleasePackage.ps1` from its `.github/release.json`, and publishing it with `Publish-Release.ps1` |
 | [Docs template sync](docs/docs-template-sync.md) | Reporting which documentation projects have drifted from Docs-Template's `docs.ps1`, gate and homepage scripts with `Sync-DocsTemplate.ps1`, and opening a pull request in each |
 

@@ -42,18 +42,22 @@ function Get-Scope {
     $scope
 }
 if ($args[0] -eq 'auth') { exit 0 }
-if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments') { exit ([int](Test-Path -LiteralPath (Join-Path $log 'unreadable.txt'))) }
+if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments') {
+    if (Test-Path -LiteralPath (Join-Path $log 'unreadable.txt')) { exit 1 }
+    'production'
+    exit 0
+}
 if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments/*/deployment-branch-policies') { exit 0 }
 if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/environments/*') { '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'; exit 0 }
 if ($args[0] -eq 'api' -and $args[1] -eq '-X') { exit 0 }
-if ($args[0] -eq 'secret' -and $args[1] -eq 'set') {
-    $folder = Join-Path $log 'secrets' (Get-Scope @args)
+if ($args[0] -in 'secret', 'variable' -and $args[1] -eq 'set') {
+    $folder = Join-Path $log "$($args[0])s" (Get-Scope @args)
     $null = New-Item -ItemType Directory -Force $folder
     Set-Content -LiteralPath (Join-Path $folder $args[2]) -Value ([string]::Concat(@($input))) -NoNewline
     exit 0
 }
-if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
-    $folder = Join-Path $log 'secrets' (Get-Scope @args)
+if ($args[0] -in 'secret', 'variable' -and $args[1] -eq 'list') {
+    $folder = Join-Path $log "$($args[0])s" (Get-Scope @args)
     if (Test-Path -LiteralPath $folder) { Get-ChildItem -LiteralPath $folder | ForEach-Object Name }
     exit 0
 }
@@ -61,15 +65,34 @@ if ($args[0] -eq 'workflow' -and $args[1] -eq 'run') { exit 0 }
 exit 1
 '@
 # A bws that answers from projects.json and secrets.json under STUB_LOG, only for the expected token, and
-# appends each call (with the token it saw replaced by a marker) to bws.txt.
+# appends each call to bws.txt with credential arguments omitted.
 Set-Content -LiteralPath (Join-Path $stubs 'bws.ps1') -Value @'
 $log = $env:STUB_LOG
-Add-Content -LiteralPath (Join-Path $log 'bws.txt') -Value "$($args -join ' ') token-ok=$($env:BWS_ACCESS_TOKEN -eq $env:STUB_TOKEN) server=$env:BWS_SERVER_URL"
+$writing = $args[0] -eq 'secret' -and $args[1] -in 'create', 'edit'
+$display = $writing ? ($args[0..1] -join ' ') : ($args -join ' ')
+Add-Content -LiteralPath (Join-Path $log 'bws.txt') -Value "$display token-ok=$($env:BWS_ACCESS_TOKEN -eq $env:STUB_TOKEN) server=$env:BWS_SERVER_URL"
 if ($env:BWS_ACCESS_TOKEN -ne $env:STUB_TOKEN) { [Console]::Error.WriteLine('invalid token'); exit 1 }
 if ($null -ne $env:BWS_SERVER_URL -and $env:BWS_SERVER_URL -eq '') { [Console]::Error.WriteLine("invalid value '' for '--server-url'"); exit 2 }
 if ($args[0] -eq 'project' -and $args[1] -eq 'list') { Get-Content -LiteralPath (Join-Path $log 'projects.json') -Raw; exit 0 }
 if ($args[0] -eq 'secret' -and $args[1] -eq 'list') {
     @(Get-Content -LiteralPath (Join-Path $log 'secrets.json') -Raw | ConvertFrom-Json | Where-Object projectId -eq $args[2]) | ConvertTo-Json -AsArray
+    exit 0
+}
+if ($writing) {
+    if ($args[2] -ne '--output' -or $args[3] -ne 'none') { exit 3 }
+    $path = Join-Path $log 'secrets.json'
+    $entries = @(Get-Content -LiteralPath $path -Raw | ConvertFrom-Json)
+    if ($args[1] -eq 'create') {
+        $entry = [pscustomobject]@{ id = [guid]::NewGuid().ToString(); projectId = $args[-1]; key = $args[-3]; value = $args[-2] }
+        $entries += $entry
+    }
+    else {
+        $entry = $entries | Where-Object id -eq $args[-1] | Select-Object -First 1
+        if (-not $entry -or $args[-2] -notlike '--value=*') { exit 4 }
+        $entry.value = $args[-2].Substring('--value='.Length)
+    }
+    if (Test-Path -LiteralPath (Join-Path $log 'alter-readback.txt')) { $entry.value = 'incorrect-stored-value' }
+    ConvertTo-Json -InputObject $entries | Set-Content -LiteralPath $path
     exit 0
 }
 exit 1
@@ -120,8 +143,8 @@ function Get-Call($Case, [string]$Tool) {
     (Test-Path -LiteralPath $path) ? @(Get-Content -LiteralPath $path) : @()
 }
 
-function Get-Stored($Case, [string]$Path) {
-    $file = Join-Path $Case.Log 'secrets' $Path
+function Get-Stored($Case, [string]$Path, [string]$Kind = 'secrets') {
+    $file = Join-Path $Case.Log $Kind $Path
     (Test-Path -LiteralPath $file) ? (Get-Content -LiteralPath $file -Raw) : $null
 }
 
@@ -155,6 +178,122 @@ $shown = @($token) + @($values.Values)
 
 $checks = 0
 try {
+    # One run writes Bitwarden secrets and JSON variables to their respective scopes, then starts Settings.
+    $case = New-Case $manifest $values
+    $variableValue = "https://example.test/$([guid]::NewGuid().ToString('N'))"
+    $variableFile = Join-Path $case.Checkout 'variables.local.json'
+    @{ Public_Url = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath $variableFile
+    $args = @('-Repository', $repository, '-VariablesPath', 'variables.local.json', '-VariablesEnvironment', 'production', '-StartWorkflow')
+    $result = Invoke-Script $case $token ($args + '-WhatIf')
+    Assert ($result.ExitCode -eq 0 -and $result.Output -match 'Set variable PUBLIC_URL') "The combined dry run failed: $($result.Output)"
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X|workflow run)' })) 'The combined dry run attempted a write.'
+    $result = Invoke-Script $case $token $args
+    Assert ($result.ExitCode -eq 0) "The combined sync failed: $($result.Output)"
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $values['DEPLOY_KEY']) 'The environment secret was not synced.'
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.production/PUBLIC_URL' 'variables') -eq $variableValue) 'The environment variable was not synced.'
+    Assert ((Get-Call $case 'gh')[-1] -eq "workflow run Settings -R $repository") 'The workflow was not dispatched after both syncs.'
+    Assert-NoValueShown $result $case ($shown + $variableValue)
+    $checks++
+
+    # A variable-only run defaults to repository scope and can run without a secrets manifest or token.
+    $case = New-Case $manifest $values
+    Remove-Item -LiteralPath (Join-Path $case.Checkout '.github' 'secrets.json')
+    $variableFile = Join-Path $case.Checkout 'variables.local.json'
+    @{ PUBLIC_URL = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath $variableFile
+    $args = @('-Repository', $repository, '-VariablesPath', 'variables.local.json', '-VariablesOnly')
+    $result = Invoke-Script $case '' $args
+    Assert ($result.ExitCode -eq 0) "The variable-only sync failed: $($result.Output)"
+    Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLIC_URL' 'variables') -eq $variableValue) 'The repository variable was not synced.'
+    Assert (-not (Get-Call $case 'bws')) 'The variable-only sync called Bitwarden.'
+    $checks++
+
+    # Local inputs create or update prefixed vault entries before GitHub receives the read-back values.
+    $copy = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json -AsHashtable
+    $copy.Store.Prefix = 'SAMPLE_'
+    $case = New-Case $copy @{
+        SAMPLE_STACK_PASSWORD = $values['STACK_PASSWORD']
+        SAMPLE_DEPLOY_KEY     = 'old-deploy-key'
+        OTHER_DEPLOY_KEY      = 'another-repository-key'
+    }
+    @{ PUBLIC_URL = $variableValue } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $case.Checkout 'variables.local.json')
+    $savedDeployKey = $env:DEPLOY_KEY
+    $savedPublishToken = $env:PUBLISH_TOKEN
+    try {
+        $env:DEPLOY_KEY = $values['DEPLOY_KEY']
+        $env:PUBLISH_TOKEN = $values['PUBLISH_TOKEN']
+        $args = @('-Repository', $repository, '-ImportSecretsFromEnvironment', '-VariablesPath', 'variables.local.json')
+        $result = Invoke-Script $case $token ($args + '-WhatIf')
+        Assert ($result.ExitCode -eq 0 -and $result.Output -match 'Import secret SAMPLE_PUBLISH_TOKEN') "The import preview failed: $($result.Output)"
+        Assert (-not ((Get-Call $case 'bws') | Where-Object { $_ -match '^secret (create|edit)' })) 'The dry run wrote to Bitwarden.'
+        Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X)' })) 'The dry run wrote to GitHub.'
+        $result = Invoke-Script $case $token $args
+        Assert ($result.ExitCode -eq 0) "The Bitwarden import failed: $($result.Output)"
+        $vault = Get-Content -Raw -LiteralPath (Join-Path $case.Log 'secrets.json') | ConvertFrom-Json
+        Assert (($vault | Where-Object key -eq 'SAMPLE_DEPLOY_KEY').value -eq $values['DEPLOY_KEY']) 'The environment secret was not updated in Bitwarden.'
+        Assert (($vault | Where-Object key -eq 'SAMPLE_PUBLISH_TOKEN').value -eq $values['PUBLISH_TOKEN']) 'The repository secret was not created in Bitwarden.'
+        Assert (($vault | Where-Object key -eq 'OTHER_DEPLOY_KEY').value -eq 'another-repository-key') 'The import changed another repository key.'
+        Assert ((Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $values['DEPLOY_KEY']) 'The environment secret was not synced from Bitwarden.'
+        Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLISH_TOKEN') -eq $values['PUBLISH_TOKEN']) 'The repository secret was not synced from Bitwarden.'
+        Assert ((Get-Stored $case 'Octo-Org.Sample.App/PUBLIC_URL' 'variables') -eq $variableValue) 'The local repository variable was not synced.'
+        Assert-NoValueShown $result $case ($shown + $variableValue)
+        $before = @((Get-Call $case 'bws') | Where-Object { $_ -match '^secret (create|edit)' }).Count
+        Assert ($before -eq 2) 'Expected one vault edit and one vault create.'
+        $result = Invoke-Script $case $token $args
+        Assert ($result.ExitCode -eq 0 -and @((Get-Call $case 'bws') | Where-Object { $_ -match '^secret (create|edit)' }).Count -eq $before) 'Retrying the import rewrote identical vault values.'
+        $checks++
+    }
+    finally {
+        $env:DEPLOY_KEY = $savedDeployKey
+        $env:PUBLISH_TOKEN = $savedPublishToken
+    }
+
+    # A vault write that returns an unexpected value blocks GitHub. Retrying with a healthy vault succeeds.
+    $case = New-Case $manifest $values
+    $newDeployKey = "replacement-$([guid]::NewGuid().ToString('N'))"
+    @{ DEPLOY_KEY = $newDeployKey } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $case.Checkout 'secrets.local.json')
+    $marker = Join-Path $case.Log 'alter-readback.txt'
+    New-Item -ItemType File -Path $marker | Out-Null
+    $args = @('-Repository', $repository, '-LocalSecretsPath', 'secrets.local.json', '-StartWorkflow')
+    $result = Invoke-Script $case $token $args
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match "Bitwarden did not return the expected value for 'DEPLOY_KEY'") 'A vault read-back mismatch was not reported.'
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X|workflow run)' })) 'A vault read-back mismatch caused a GitHub write.'
+    Assert-NoValueShown $result $case ($shown + $newDeployKey)
+    Remove-Item -LiteralPath $marker
+    $result = Invoke-Script $case $token $args
+    Assert ($result.ExitCode -eq 0 -and (Get-Stored $case 'Octo-Org.Sample.App.env.infrastructure/DEPLOY_KEY') -eq $newDeployKey) "The JSON import retry failed: $($result.Output)"
+    $checks++
+
+    # A local file cannot add keys outside the manifest.
+    $case = New-Case $manifest $values
+    '{"UNDECLARED":"local-value"}' | Set-Content -LiteralPath (Join-Path $case.Checkout 'secrets.local.json')
+    $result = Invoke-Script $case $token @('-Repository', $repository, '-LocalSecretsPath', 'secrets.local.json')
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'must be declared in the manifest') 'An undeclared key was accepted.'
+    Assert (-not (Get-Call $case 'bws')) 'An undeclared key caused a Bitwarden call.'
+    $checks++
+
+    # A required key missing from both the local input and Bitwarden blocks any writes.
+    $case = New-Case $manifest @{ STACK_PASSWORD = $values['STACK_PASSWORD']; DEPLOY_KEY = $values['DEPLOY_KEY'] }
+    @{ DEPLOY_KEY = $newDeployKey } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $case.Checkout 'secrets.local.json')
+    $result = Invoke-Script $case $token @('-Repository', $repository, '-LocalSecretsPath', 'secrets.local.json')
+    Assert ($result.ExitCode -ne 0 -and $result.Output -match 'Add these[\s\S]+PUBLISH_TOKEN') "A missing required secret was not reported: $($result.Output)"
+    Assert (-not ((Get-Call $case 'bws') | Where-Object { $_ -match '^secret (create|edit)' })) 'Missing required data caused a Bitwarden write.'
+    Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X)' })) 'Missing required data caused a GitHub write.'
+    $checks++
+
+    # A malformed file or a declared secret name in the variables file stops all writes.
+    foreach ($invalid in @(
+            @{ Payload = '{"PUBLIC_URL":true}'; Error = 'must be a JSON string' },
+            @{ Payload = '{"DEPLOY_KEY":"not-a-variable"}'; Error = 'declared as a secret' },
+            @{ Payload = '{"PUBLIC_URL":"one","public_url":"two"}'; Error = 'Duplicate GitHub variable' }
+        )) {
+        $case = New-Case $manifest $values
+        $invalid.Payload | Set-Content -LiteralPath (Join-Path $case.Checkout 'variables.local.json')
+        $result = Invoke-Script $case $token @('-Repository', $repository, '-VariablesPath', 'variables.local.json')
+        Assert ($result.ExitCode -ne 0 -and $result.Output -match $invalid.Error) "Invalid variables were accepted: $($result.Output)"
+        Assert (-not ((Get-Call $case 'gh') | Where-Object { $_ -match '^(secret set|variable set|api -X)' })) 'Invalid variables caused a write.'
+        $checks++
+    }
+
     # A full run: the token and the Environment and Repository secrets are set from the store, Stack ones are
     # only checked, the optional missing one is reported, and the workflow starts.
     $case = New-Case $manifest $values
