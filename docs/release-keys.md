@@ -184,7 +184,7 @@ Fields of each App:
 | `Repositories` | List | Required. `owner/name` of each repository the workflow mints a token for. All share one owner, since one token comes from one installation |
 | `ClientIdVariable` | String | `RELEASE_APP_CLIENT_ID`. Actions variable that holds the App's client ID |
 | `PrivateKeySecret` | String | `RELEASE_APP_PRIVATE_KEY`. Actions secret that holds the App's private key. Unique per environment in the list |
-| `PrivateKeyPath` | String | `~/.keys/<AppSlug>.pem`. Where the downloaded private key is. Must be outside the repository |
+| `PrivateKeyPath` | String | `~/.keys/<AppSlug>.pem`; without that file, the newest `~/.keys/<AppSlug>.<date>.private-key.pem`, the name GitHub downloads it as. Where the downloaded private key is. Must be outside the repository |
 | `Environment` | String | None. When set, stores an environment secret and variable and restricts the environment to `Branch`. When omitted, stores repository ones |
 | `Branch` | String | `main`. Requires `Environment` |
 | `BackupDirectory` | String | The list's `BackupDirectory`. Backup folder for the private key, or `SKIP` |

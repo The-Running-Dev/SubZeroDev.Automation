@@ -40,6 +40,12 @@ function Resolve-AppSetting {
     if (-not $Setting['Environment'] -and $Setting['Branch']) { throw "${prefix}Branch needs Environment." }
 
     $keyPath = Resolve-SettingPath ($Setting['PrivateKeyPath'] ?? "~/.keys/$slug.pem") $BaseDirectory
+    # GitHub downloads a key as <slug>.<date>.private-key.pem. Without <slug>.pem, the newest of those is used.
+    if (-not $Setting['PrivateKeyPath'] -and -not (Test-Path -LiteralPath $keyPath)) {
+        $downloaded = @(Get-ChildItem -LiteralPath (Split-Path $keyPath) -File -ErrorAction SilentlyContinue |
+                Where-Object Name -CMatch "^$slug\.\d{4}-\d{2}-\d{2}\.private-key\.pem$" | Sort-Object Name)
+        if ($downloaded) { $keyPath = $downloaded[-1].FullName }
+    }
     $backup = $Setting['BackupDirectory'] ?? $DefaultBackup
     if (-not $backup) { throw "${prefix}No BackupDirectory. Set it in the key list or in $defaultsPath, or set SKIP when the App's private key is already backed up." }
     if ($backup -ne 'SKIP') { $backup = Resolve-SettingPath $backup $BaseDirectory }

@@ -20,7 +20,7 @@ No checkout of the app is needed. The script reads the repository's default bran
 - Use PowerShell 7.6 or later.
 - Sign in with `gh auth login` as an admin of the repository and of its organization.
 - For a settings deploy, set the User environment variables [Settings Deploys](settings-deploy.md#before-you-run-it) lists.
-- For a release App, its private key is read from `~/.keys/<app>.pem`. If the file is missing, the script says where to generate one.
+- For a release App, its private key is read from `~/.keys/<app>.pem`, or from GitHub's download name in the same folder (`<app>.<date>.private-key.pem`, newest first). If the file is missing, the script says where to generate one.
 
 `-WhatIf` lists what would change and changes nothing.
 
