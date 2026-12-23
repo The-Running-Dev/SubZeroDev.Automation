@@ -3,6 +3,7 @@
 .SYNOPSIS
 Checks a repository's secrets against Bitwarden Secrets Manager, the store its values live in, and copies the
 ones that must be GitHub secrets from the store into the repository. Safe to re-run.
+Optionally copies GitHub Actions variables from a local JSON file.
 
 .DESCRIPTION
 A repository lists the secrets it needs in .github/secrets.json (docs/repository-secrets.md): each one's name,
@@ -10,6 +11,12 @@ where it goes, whether it is required and where its value comes from. The values
 Secrets Manager project, under the same names after the manifest's Store.Prefix (ADVENTURES_DB_PASSWORD for
 DB_PASSWORD), so several repositories can share one project. They are entered in Bitwarden, from any device.
 Nothing here asks for a value except the machine account's token.
+
+-VariablesPath loads a flat JSON object of GitHub Actions variable names and string values.
+With -VariablesEnvironment it writes environment variables; otherwise it writes repository variables.
+-VariablesOnly runs just that part, with no Bitwarden token or secrets manifest required.
+-SecretsFromEnvironment reads each GitHub secret named in the manifest from an environment variable
+of the same name, checking Process scope before User scope. Stack secrets continue to use Bitwarden.
 
 For each secret the script reports, by name only, whether the store holds it. Then, by Target:
 
@@ -56,7 +63,15 @@ param(
     # Also stores the machine account's token as the environment secret the workflow reads the store with.
     [switch]$SetToken,
     # Starts the manifest's Workflow once everything else is done.
-    [switch]$StartWorkflow
+    [switch]$StartWorkflow,
+    # Local JSON object of ordinary GitHub Actions variable names and values.
+    [string]$VariablesPath,
+    # GitHub environment for the variables. If omitted, use repository variables.
+    [ValidatePattern('^[A-Za-z0-9_.-]+$')][string]$VariablesEnvironment,
+    # Sync the local variables without reading Bitwarden or the secrets manifest.
+    [switch]$VariablesOnly,
+    # Use local environment variables as the source for the GitHub secrets named in the manifest.
+    [switch]$SecretsFromEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,58 +81,112 @@ $PSNativeCommandUseErrorActionPreference = $false
 . (Join-Path $PSScriptRoot 'internal' 'SecretStore.ps1')
 . (Join-Path $PSScriptRoot 'internal' 'ReleaseKeys.ps1')
 
+if (($VariablesEnvironment -or $VariablesOnly) -and -not $VariablesPath) {
+    throw '-VariablesEnvironment and -VariablesOnly require -VariablesPath.'
+}
+if ($VariablesOnly -and ($SetToken -or $StartWorkflow -or $SecretsFromEnvironment)) {
+    throw '-VariablesOnly cannot be combined with -SetToken, -StartWorkflow or -SecretsFromEnvironment.'
+}
+if ($SecretsFromEnvironment -and $SetToken) {
+    throw '-SetToken requires the Bitwarden source. Omit it when using -SecretsFromEnvironment.'
+}
+
+$variables = [ordered]@{}
+if ($VariablesPath) {
+    $variablesFile = Resolve-SettingPath $VariablesPath (Get-Location).Path
+    try { $data = Get-Content -LiteralPath $variablesFile -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate }
+    catch { throw "Cannot read a JSON variables file at $variablesFile." }
+    if ($data -isnot [Collections.IDictionary] -or $data.Count -eq 0) {
+        throw "$variablesFile must contain a non-empty JSON object of variable names and string values."
+    }
+    foreach ($entry in $data.GetEnumerator()) {
+        $name = $entry.Key.ToUpperInvariant()
+        if ($name -cnotmatch '^[A-Z_][A-Z0-9_]*$' -or $name -like 'GITHUB_*') { throw "Invalid GitHub variable name '$name'." }
+        if ($variables.Contains($name)) { throw "Duplicate GitHub variable name '$name'." }
+        if ($entry.Value -isnot [string] -or $entry.Value -match '[\r\n]\z') {
+            throw "GitHub variable '$name' must be a JSON string without a trailing line break."
+        }
+        $variables[$name] = $entry.Value
+    }
+}
+
 $manifestFile = [IO.Path]::GetFullPath($ManifestPath, (Get-Location).Path)
 # -SetToken works before the repository has a manifest, as when the change that adds it is not merged yet:
 # it stores the token under the defaults and reads nothing from the store.
 $tokenOnly = $SetToken -and -not (Test-Path -LiteralPath $manifestFile -PathType Leaf)
-$manifest = if ($tokenOnly) {
-    Write-Host "No manifest at $manifestFile, so only the token is stored, as BWS_ACCESS_TOKEN on the infrastructure environment."
+$manifest = if ($VariablesOnly) { $null }
+elseif ($tokenOnly) {
+    Write-Host "No manifest at $manifestFile. The token will be stored as BWS_ACCESS_TOKEN on the infrastructure environment."
     [pscustomobject]@{ Project = $null; Prefix = ''; ServerUrl = $null; TokenSecret = 'BWS_ACCESS_TOKEN'; Environment = 'infrastructure'; Workflow = $null; Secrets = @() }
 }
 else { Read-SecretManifest $manifestFile }
 if ($StartWorkflow -and -not $manifest.Workflow) { throw "-StartWorkflow needs a Workflow in $ManifestPath." }
-if (-not (Get-Command bws -ErrorAction Ignore)) { throw 'bws is not on PATH. Install Bitwarden''s Secrets Manager CLI: https://bitwarden.com/help/secrets-manager-cli/' }
-
-$token = [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'User')
-if (-not $token) { $token = [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'Process') }
-if (-not $token) {
-    if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { throw 'Set BWS_ACCESS_TOKEN to the machine account''s access token first.' }
-    $token = Read-Host -Prompt 'Access token of the Bitwarden machine account' -MaskInput
-    if (-not $token) { throw 'No access token given.' }
+$secrets = @()
+if ($manifest) {
+    $secretNames = @($manifest.Secrets | ForEach-Object { $_.Name }) + $manifest.TokenSecret
+    foreach ($name in $variables.Keys) {
+        if ($name -in $secretNames) { throw "'$name' is declared as a secret. Remove it from the variables file." }
+    }
+    $secrets = @($manifest.Secrets)
+}
+if ($SecretsFromEnvironment) {
+    if ($StartWorkflow -and ($secrets | Where-Object Target -eq 'Stack')) {
+        throw 'Use the Bitwarden source to start a settings workflow that needs Stack secrets.'
+    }
+    $secrets = @($secrets | Where-Object Target -ne 'Stack')
+}
+if ($manifest -and -not $SecretsFromEnvironment) {
+    if (-not (Get-Command bws -ErrorAction Ignore)) { throw 'bws is not on PATH. Install Bitwarden''s Secrets Manager CLI: https://bitwarden.com/help/secrets-manager-cli/' }
+    $token = [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'User')
+    if (-not $token) { $token = [Environment]::GetEnvironmentVariable('BWS_ACCESS_TOKEN', 'Process') }
+    if (-not $token) {
+        if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { throw 'Set BWS_ACCESS_TOKEN to the machine account''s access token first.' }
+        $token = Read-Host -Prompt 'Access token of the Bitwarden machine account' -MaskInput
+        if (-not $token) { throw 'No access token given.' }
+    }
 }
 
 gh auth status *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Run gh auth login first.' }
-# An admin can read a repository's environments; anything less cannot set their secrets either.
-gh api "repos/$Repository/environments" --silent *> $null
+# Read the environment names so a variable-only run can create a missing target just like a secret sync.
+$existingEnvironments = @(gh api "repos/$Repository/environments" --paginate --jq '.environments[].name' 2> $null)
 if ($LASTEXITCODE -ne 0) { throw "Cannot read the environments of $Repository. Check the name, and that you are signed in to gh as an admin." }
 
+$stored = @{}
+$source = 'the store'
 if ($tokenOnly) {
     # Proves the token works (BWS_SERVER_URL picks a server other than bitwarden.com) before it is stored.
     $null = Invoke-Bws $token $null @('project', 'list')
-    $stored = @{}
 }
-else { $stored = Read-StoreSecret $token $manifest }
+elseif ($SecretsFromEnvironment) {
+    $source = 'local environment variables'
+    foreach ($secret in $secrets) {
+        $value = [Environment]::GetEnvironmentVariable($secret.Name, 'Process')
+        if (-not $value) { $value = [Environment]::GetEnvironmentVariable($secret.Name, 'User') }
+        if ($value) { $stored[$secret.Name] = $value }
+    }
+}
+elseif ($manifest) { $stored = Read-StoreSecret $token $manifest }
 
 # Names only. A required secret that is missing stops the run here, before anything is written.
-if (-not $tokenOnly) {
-    $width = [Math]::Max(4, ($manifest.Secrets.Name | Measure-Object -Property Length -Maximum).Maximum)
-    Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f 'Name'.PadRight($width), 'Target', 'Required', 'In store')
-    foreach ($secret in $manifest.Secrets) {
+if ($secrets.Count) {
+    $width = [Math]::Max(4, ($secrets.Name | Measure-Object -Property Length -Maximum).Maximum)
+    $sourceColumn = $SecretsFromEnvironment ? 'In environment' : 'In store'
+    Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f 'Name'.PadRight($width), 'Target', 'Required', $sourceColumn)
+    foreach ($secret in $secrets) {
         $inStore = $stored.ContainsKey($secret.Name) ? 'yes' : 'no'
         Write-Host ("{0}  {1,-11}  {2,-8}  {3}" -f $secret.Name.PadRight($width), $secret.Target, ($secret.Required ? 'yes' : 'no'), $inStore)
     }
-    $extra = @($stored.Keys | Where-Object { $_ -notin $manifest.Secrets.Name } | Sort-Object)
+    $extra = @($stored.Keys | Where-Object { $_ -notin $secrets.Name } | Sort-Object)
     if ($extra) { Write-Host "In the store but not in the manifest, so unused: $(($extra | ForEach-Object { "$($manifest.Prefix)$_" }) -join ', ')" }
-    $missing = @($manifest.Secrets | Where-Object { $_.Required -and -not $stored.ContainsKey($_.Name) })
+    $missing = @($secrets | Where-Object { $_.Required -and -not $stored.ContainsKey($_.Name) })
     if ($missing) {
+        if ($SecretsFromEnvironment) { throw "Set these local environment variables first: $($missing.Name -join ', ')." }
         $lines = foreach ($secret in $missing) { "  $($manifest.Prefix)$($secret.Name)$(if ($secret.Origin) { ": $($secret.Origin)" })" }
         throw "Add these to the Bitwarden project '$($manifest.Project)' first:`n$($lines -join "`n")"
     }
 }
 
-$environmentScope = "$Repository ($($manifest.Environment) environment)"
-$environmentArguments = @('-R', $Repository, '-e', $manifest.Environment)
 $repositoryArguments = @('-R', $Repository)
 $written = @{ Environment = @(); Repository = @() }
 
@@ -129,18 +198,33 @@ function Set-RepositorySecret([string]$Name, [string]$Value, [string]$Kind) {
     $written[$Kind] += $Name
 }
 
-$needsEnvironment = $SetToken -or ($manifest.Secrets | Where-Object { $_.Target -eq 'Environment' -and $stored.ContainsKey($_.Name) })
-if ($needsEnvironment -and $PSCmdlet.ShouldProcess($environmentScope, 'Create the environment if missing and let main deploy to it')) {
-    Initialize-DeploymentEnvironment $Repository $manifest.Environment 'main'
+$environmentsToInitialize = @()
+if ($manifest) {
+    $environmentScope = "$Repository ($($manifest.Environment) environment)"
+    $environmentArguments = @('-R', $Repository, '-e', $manifest.Environment)
+    if ($SetToken -or ($secrets | Where-Object { $_.Target -eq 'Environment' -and $stored.ContainsKey($_.Name) })) {
+        $environmentsToInitialize += $manifest.Environment
+    }
 }
-if ($SetToken -and $PSCmdlet.ShouldProcess($environmentScope, "Set secret $($manifest.TokenSecret) to the machine account's token")) {
-    Set-RepositorySecret $manifest.TokenSecret $token 'Environment'
+if ($VariablesEnvironment -and $VariablesEnvironment -notin $existingEnvironments -and
+    $VariablesEnvironment -notin $environmentsToInitialize) {
+    $environmentsToInitialize += $VariablesEnvironment
 }
-foreach ($secret in $manifest.Secrets | Where-Object { $_.Target -ne 'Stack' }) {
-    if (-not $stored.ContainsKey($secret.Name)) { continue }
-    $scope = ($secret.Target -eq 'Environment') ? $environmentScope : $Repository
-    if ($PSCmdlet.ShouldProcess($scope, "Set secret $($secret.Name) from the store")) {
-        Set-RepositorySecret $secret.Name $stored[$secret.Name] $secret.Target
+foreach ($environment in $environmentsToInitialize) {
+    if ($PSCmdlet.ShouldProcess("$Repository ($environment environment)", 'Create the environment if missing and let main deploy to it')) {
+        Initialize-DeploymentEnvironment $Repository $environment 'main'
+    }
+}
+if ($manifest) {
+    if ($SetToken -and $PSCmdlet.ShouldProcess($environmentScope, "Set secret $($manifest.TokenSecret) to the machine account's token")) {
+        Set-RepositorySecret $manifest.TokenSecret $token 'Environment'
+    }
+    foreach ($secret in $secrets | Where-Object { $_.Target -ne 'Stack' }) {
+        if (-not $stored.ContainsKey($secret.Name)) { continue }
+        $scope = ($secret.Target -eq 'Environment') ? $environmentScope : $Repository
+        if ($PSCmdlet.ShouldProcess($scope, "Set secret $($secret.Name) from $source")) {
+            Set-RepositorySecret $secret.Name $stored[$secret.Name] $secret.Target
+        }
     }
 }
 
@@ -152,6 +236,29 @@ foreach ($kind in 'Environment', 'Repository') {
     $absent = @($written[$kind] | Where-Object { $listed -notcontains $_ })
     if ($absent) { throw "Set but not listed on ${scope}: $($absent -join ', ')" }
     Write-Host "Secrets set on ${scope}: $($written[$kind] -join ', ')"
+}
+
+if ($variables.Count) {
+    $variableScope = $Repository
+    $variableArguments = $repositoryArguments
+    if ($VariablesEnvironment) {
+        $variableScope = "$Repository ($VariablesEnvironment environment)"
+        $variableArguments += @('-e', $VariablesEnvironment)
+    }
+    $writtenVariables = @(foreach ($entry in $variables.GetEnumerator()) {
+            if ($PSCmdlet.ShouldProcess($variableScope, "Set variable $($entry.Key) from local JSON")) {
+                $entry.Value | gh variable set $entry.Key @variableArguments 2> $null | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "Setting variable $($entry.Key) on $variableScope failed." }
+                $entry.Key
+            }
+        })
+    if ($writtenVariables.Count) {
+        $listed = @(gh variable list @variableArguments --json name --jq '.[].name')
+        if ($LASTEXITCODE -ne 0) { throw "Could not list variables on $variableScope." }
+        $absent = @($writtenVariables | Where-Object { $listed -notcontains $_ })
+        if ($absent) { throw "Set but not listed on ${variableScope}: $($absent -join ', ')" }
+        Write-Host "Variables set on ${variableScope}: $($writtenVariables -join ', ')"
+    }
 }
 
 if ($StartWorkflow -and $PSCmdlet.ShouldProcess($Repository, "Start the $($manifest.Workflow) workflow")) {

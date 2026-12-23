@@ -1,4 +1,4 @@
-# Repository Secrets
+# Repository Secrets and Variables
 
 [Back to the README](../README.md)
 
@@ -8,7 +8,7 @@ An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC a
 
 Some steps can't be automated, because the value starts outside anything a script can reach:
 
-- **Creating a credential on another service.** A Discord webhook is made in Discord, and a Resend key in Resend's dashboard. Paste each into Bitwarden under the name the manifest gives. The manifest's `Origin` says where each one comes from.
+- **Creating a credential on another service.** A Discord webhook is made in Discord, and a Resend key in Resend's dashboard. The manifest's `Origin` says where each comes from. Use the manifest's name in Bitwarden or in the local environment.
 - **Choosing a value.** An address to notify, for example.
 - **The machine account's token, once per repository.** It is the one secret that can't come from the store, because it is what reads the store. `-SetToken` stores it, and you run it again after rotating the token.
 
@@ -53,13 +53,52 @@ The first time, store the token as well, then start the settings workflow:
 |---|---|---|
 | `-Repository` | required | The repository the manifest belongs to, as `owner/name` |
 | `-ManifestPath` | `.github/secrets.json` | The manifest, relative to the current folder |
+| `-VariablesPath` | | Local JSON file containing GitHub Actions variable names and values |
+| `-VariablesEnvironment` | | GitHub environment to write the variables to. Omit for repository variables |
+| `-VariablesOnly` | | Run with the local variables file and skip the Bitwarden sync |
+| `-SecretsFromEnvironment` | | Read the manifest's GitHub secrets from local environment variables with the same names |
 | `-SetToken` | | Also stores the machine account's token as the environment secret `Store.TokenSecret` |
 | `-StartWorkflow` | | Starts the manifest's `Workflow` when the rest is done |
 | `-WhatIf` | | Runs every check, prints the report and lists what would change, without changing anything |
 
 The token comes from the `BWS_ACCESS_TOKEN` User environment variable, then the process one, then a masked prompt.
 
-`-SetToken` also works before the repository has a manifest, such as when the change that adds it hasn't merged yet. It then checks that the token can sign in to Bitwarden, stores it as `BWS_ACCESS_TOKEN` on the `infrastructure` environment, and does nothing else. For an account on another Bitwarden server, set `BWS_SERVER_URL` first.
+On its own, `-SetToken` also works before the repository has a manifest. It checks that the token can sign in to Bitwarden, then stores it as `BWS_ACCESS_TOKEN` on the `infrastructure` environment. For an account on another Bitwarden server, set `BWS_SERVER_URL` first.
+
+## Sync Variables From Local JSON
+
+Put ordinary GitHub Actions variable names and string values in a local JSON object like [examples/variables.json](../examples/variables.json). Keep credentials in Bitwarden or local environment variables. The variables file can go in the app checkout's ignored files. Names are normalized to uppercase. A name from the secrets manifest is rejected when syncing both together. Multi-line values are supported. Omit a trailing line break.
+
+Run one command to sync the secrets and the variables:
+
+```powershell
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 `
+    -Repository The-Running-Dev/SubZeroDev.com `
+    -VariablesPath deploy/contact.variables.local.json `
+    -VariablesEnvironment production
+```
+
+Omit `-VariablesEnvironment` for repository-level variables. The secrets still use the scopes in `.github/secrets.json`. If an explicitly named environment is missing, the script creates it with the existing main-branch deployment policy. Add `-WhatIf` to validate and preview both sets of writes. Use the same command after changing a value.
+
+To sync just variables, add `-VariablesOnly` and omit `-SetToken` and `-StartWorkflow`. This mode needs GitHub CLI access only.
+
+## Use Local Credentials
+
+When the credentials are already available locally, add `-SecretsFromEnvironment` to send them directly to GitHub. Give each environment variable the same name as its secret in `.github/secrets.json`. The current PowerShell process takes precedence over saved Windows user variables. For example, from a SubZeroDev.com checkout:
+
+```powershell
+$env:CONTACT_CLOUDFLARE_API_TOKEN = Read-Host 'Worker deployment token' -MaskInput
+$env:CONTACT_TURNSTILE_SECRET_KEY = Read-Host 'Turnstile secret key' -MaskInput
+$env:CONTACT_INBOX = Read-Host 'Verified inbox address'
+
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 `
+    -Repository The-Running-Dev/SubZeroDev.com `
+    -SecretsFromEnvironment `
+    -VariablesPath deploy/contact.variables.local.json `
+    -VariablesEnvironment production
+```
+
+This mode uses the manifest's `Environment` and `Repository` targets and checks that every required value is available before writing. `Stack` credentials remain in Bitwarden. A settings workflow that needs them must be started using the Bitwarden source. Use `-WhatIf` to check the local inputs and destinations first.
 
 ## The File
 
