@@ -8,7 +8,7 @@ $appSlugPattern = '^[a-z0-9][a-z0-9-]*$'
 $keyFields = @('SecretName', 'KeyType', 'KeyPath', 'Environment', 'Branch', 'Principal', 'DeployKeyRepository',
     'DeployKeyTitle', 'DeployKeyWrite', 'AllowedSignersPath', 'PublicKeyPath', 'BackupDirectory')
 $appFields = @('AppSlug', 'Repositories', 'ClientIdVariable', 'PrivateKeySecret', 'PrivateKeyPath', 'Environment',
-    'Branch', 'BackupDirectory')
+    'Branch', 'BackupDirectory', 'Permissions')
 
 # Checks one GitHub App's settings and fills in the defaults. Throws before anything is created or called.
 function Resolve-AppSetting {
@@ -64,7 +64,18 @@ function Resolve-AppSetting {
         Environment      = $Setting['Environment'] ?? ''
         Branch           = $Setting['Branch'] ?? 'main'
         BackupDirectory  = $backup
+        Permissions      = $Setting['Permissions'] ?? @{}
     }
+}
+
+# Checks the permissions a new App asks for, such as { "contents": "write" }.
+function Get-PermissionSetting($Value, [string]$Where) {
+    if ($Value -isnot [Collections.IDictionary] -or -not $Value.PSBase.Count) { throw "${Where}: Permissions must be an object such as { `"contents`": `"write`" }." }
+    foreach ($name in $Value.PSBase.Keys) {
+        if ($name -cnotmatch '^[a-z][a-z_]*$') { throw "${Where}: Permissions '$name' is not a permission name such as pull_requests." }
+        if ($Value[$name] -cnotin 'read', 'write', 'admin') { throw "${Where}: Permissions $name must be read, write or admin." }
+    }
+    $Value
 }
 
 function Get-VariableName([string[]]$ScopeArguments, [string]$Scope) {
@@ -284,6 +295,7 @@ function Read-KeyList([string]$ConfigFile, [string]$DefaultBackup) {
                 }
                 $setting[$name] = [string[]]@($value)
             }
+            elseif ($name -eq 'Permissions') { $setting[$name] = Get-PermissionSetting $entry[$name] $where }
             else { $setting[$name] = Get-Setting $entry $name $where 'String' }
         }
         $app = Resolve-AppSetting -Setting $setting -Repository $repository -BaseDirectory $root `

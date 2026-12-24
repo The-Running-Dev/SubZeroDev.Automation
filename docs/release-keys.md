@@ -188,6 +188,7 @@ Fields of each App:
 | `Environment` | String | None. When set, stores an environment secret and variable and restricts the environment to `Branch`. When omitted, stores repository ones |
 | `Branch` | String | `main`. Requires `Environment` |
 | `BackupDirectory` | String | The list's `BackupDirectory`. Backup folder for the private key, or `SKIP` |
+| `Permissions` | Object | None. The repository permissions to create the App with, such as `{ "contents": "write", "pull_requests": "read" }`; each is `read`, `write` or `admin`. Needed only for an App that does not exist yet, and never changes one that does |
 
 ```json
 {
@@ -203,17 +204,35 @@ Fields of each App:
 }
 ```
 
-GitHub creates an App's private keys; no script can. On the App's settings page, under **Private keys**, generate one and save the downloaded `.pem` to `PrivateKeyPath`. Then, from the app repository's folder:
+From the app repository's folder:
 
 ```powershell
 & ../SubZeroDev.Automation/Initialize-ReleaseApp.ps1
 ```
 
+### Create a New App
+
+GitHub has no API that creates or installs an App without a click in the browser, so the script leaves you those two clicks and does the rest:
+
+1. Add the App to the list with `Permissions`, and run the script.
+2. The browser opens GitHub's form, already filled in. Click **Create GitHub App**. GitHub may ask for your password first.
+3. The browser goes on to the installation page. Choose **Only select repositories**, select the ones the terminal names, and click **Install**.
+
+The App is private, has no webhook, and belongs to the owner of `Repositories`. The script saves its private key to `PrivateKeyPath`, readable by you only, then stores the credentials as below. It creates an App only when gh cannot read one with that slug and neither its private key nor its secret exists yet. If GitHub says the name is taken, the App exists already: follow the next section.
+
+### Use an Existing App
+
+On the App's settings page, under **Private keys**, generate a key and save the downloaded `.pem` to `PrivateKeyPath`. Then run the script.
+
+### What It Does for Each App
+
 | Parameter | Default | Meaning |
 |---|---|---|
 | `-ConfigPath` | `.github/release-keys.json` in the current folder | The key list to read |
 | `-AppSlug` | All Apps | Sets up only this App |
-| `-ClientId` | Read with `gh api apps/<slug>` | The App's client ID, when gh cannot read the App |
+| `-ClientId` | Read with `gh api apps/<slug>`, or from `ClientIdVariable` when gh cannot read the App | The App's client ID |
+| `-NoBrowser` | Off | Opens no page and waits for nothing; a missing App or installation fails the run |
+| `-TimeoutSeconds` | `900` | How long to wait for you to create the App, and then to install it |
 
 For each App it:
 
@@ -221,7 +240,7 @@ For each App it:
 2. With `Environment`, creates the environment when missing and restricts it to `Branch`.
 3. Pipes the private key to `gh secret set` on stdin and confirms the secret is listed.
 4. Stores the client ID as the variable `ClientIdVariable`. It is not a secret.
-5. Checks the App is installed on the owner of `Repositories`, and on each of them when the installation is limited to selected repositories. gh lists those repositories only when signed in with a personal access token; signed in through the browser, the script prints the installation's settings page to check instead. A missing installation fails the run after the credentials are stored.
+5. Checks the App is installed on each of `Repositories`, signed in as the App with its private key. When it is not, opens the installation page and waits; an installation still missing fails the run after the credentials are stored. Without the private key on this machine, gh's sign-in is used and nothing is waited for: gh lists the repositories of a limited installation only when signed in with a personal access token, so with a browser sign-in the script prints the installation's settings page to check instead.
 
 Run it signed in as an admin of the repository, and of the App's organization for the installation check. `Initialize-ReleaseKey.ps1` skips the Apps of a list.
 

@@ -9,7 +9,8 @@ Reads the repository's default branch on GitHub, so no checkout is needed, and r
 
 - .github/workflows/settings.yml: Initialize-SettingsDeploy.ps1 sets the settings deploy's secrets.
 - .github/release-keys.json with an "Apps" list: each App is installed on the list's repositories, then
-  Initialize-ReleaseApp.ps1 stores its credentials.
+  Initialize-ReleaseApp.ps1 stores its credentials. It also creates an App that does not exist yet and whose
+  entry has "Permissions".
 
 GitHub lets only some kinds of token add a repository to an App installation. When gh's sign-in is not one of
 them, the script opens the installation's page and waits for you to add the repository there.
@@ -61,6 +62,11 @@ function Wait-ManualStep([string]$Message, [string]$Url) {
 
 function Add-AppInstallation($App) {
     $slug = $App.AppSlug
+    if ($App.Permissions.Count) {
+        gh api "apps/$slug" --silent *> $null
+        # Not there yet, or private: Initialize-ReleaseApp.ps1 creates it if need be and has it installed.
+        if ($LASTEXITCODE -ne 0) { return }
+    }
     foreach ($target in $App.Repositories) {
         if (-not $PSCmdlet.ShouldProcess($target, "Install the GitHub App $slug")) { continue }
         $lines = @(gh api "orgs/$($App.Owner)/installations" --paginate --jq ".installations[] | select(.app_slug == `"$slug`") | `"\(.id) \(.repository_selection)`"" 2> $null)
@@ -114,7 +120,7 @@ if ($null -ne $keyList) {
         if ($list.Apps) {
             foreach ($app in $list.Apps) { Add-AppInstallation $app }
             if ($PSCmdlet.ShouldProcess($Repository, "Store the release Apps' credentials")) {
-                & (Join-Path $PSScriptRoot 'Initialize-ReleaseApp.ps1') -ConfigPath $configFile
+                & (Join-Path $PSScriptRoot 'Initialize-ReleaseApp.ps1') -ConfigPath $configFile -NoBrowser:$NoBrowser
             }
         }
     }
