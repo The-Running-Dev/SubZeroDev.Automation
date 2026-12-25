@@ -20,8 +20,8 @@ param([string[]]$Repository)
 Add-Content -LiteralPath (Join-Path $env:STUB_LOG 'ran.txt') -Value "settings $Repository whatif=$WhatIfPreference" -WhatIf:$false
 '@
 Set-Content -LiteralPath (Join-Path $automation 'Initialize-ReleaseApp.ps1') -Value @'
-param([string]$ConfigPath)
-Add-Content -LiteralPath (Join-Path $env:STUB_LOG 'ran.txt') -Value "apps $((Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).Repository)"
+param([string]$ConfigPath, [switch]$NoBrowser)
+Add-Content -LiteralPath (Join-Path $env:STUB_LOG 'ran.txt') -Value "apps $((Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json).Repository) nobrowser=$NoBrowser"
 '@
 
 # A gh that answers from files under STUB_LOG: settings.yml and release-keys.json are the repository's files;
@@ -43,6 +43,7 @@ if ($args[1] -like 'orgs/*/installations') {
     if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file }
     exit 0
 }
+if ($args[1] -like 'apps/*') { exit ((Test-Path -LiteralPath (Join-Path $log 'no-app')) ? 1 : 0) }
 if ($args[1] -eq '-X') { exit ((Test-Path -LiteralPath (Join-Path $log 'put-fails')) ? 1 : 0) }
 if ($args[1] -like 'repos/*') { '7'; exit 0 }
 exit 1
@@ -91,7 +92,7 @@ try {
     $log = New-Remote @{ 'settings.yml' = 'on: push'; 'release-keys.json' = $keyList; 'installation.txt' = '42 selected' }
     $result = Invoke-Script $log
     Assert ($result.ExitCode -eq 0) "A full setup failed: $($result.Output)"
-    Assert ((Get-Line $log 'ran.txt') -join '|' -eq 'settings Octo-Org/Sample.App whatif=False|apps Octo-Org/Sample.App') "Unexpected runs: $(Get-Line $log 'ran.txt')"
+    Assert ((Get-Line $log 'ran.txt') -join '|' -eq 'settings Octo-Org/Sample.App whatif=False|apps Octo-Org/Sample.App nobrowser=True') "Unexpected runs: $(Get-Line $log 'ran.txt')"
     Assert ((Get-Line $log 'gh.txt') -contains 'api -X PUT user/installations/42/repositories/7 --silent') 'The App was not added to the repository.'
     $checks++
 
@@ -111,6 +112,18 @@ try {
     $log = New-Remote @{ 'release-keys.json' = $keyList }
     $result = Invoke-Script $log
     Assert ($result.ExitCode -eq 0 -and $result.Output -match 'apps/sample-releases/installations/new') "No install page: $($result.Output)"
+    $checks++
+
+    # The installation of an App that gh cannot read and that has Permissions is left to
+    # Initialize-ReleaseApp.ps1, which creates it first. An App that exists is installed as before.
+    $newApp = $keyList.Replace('"BackupDirectory"', '"Permissions": { "contents": "write" }, "BackupDirectory"')
+    $log = New-Remote @{ 'release-keys.json' = $newApp; 'no-app' = '' }
+    $result = Invoke-Script $log
+    Assert ($result.ExitCode -eq 0 -and $result.Output -notmatch 'installations/new') "A new App's installation was asked for before it exists: $($result.Output)"
+    Assert ((Get-Line $log 'ran.txt') -join '|' -eq 'apps Octo-Org/Sample.App nobrowser=True') "Unexpected runs: $(Get-Line $log 'ran.txt')"
+    $log = New-Remote @{ 'release-keys.json' = $newApp; 'installation.txt' = '42 selected' }
+    $result = Invoke-Script $log
+    Assert ($result.ExitCode -eq 0 -and (Get-Line $log 'gh.txt') -contains 'api -X PUT user/installations/42/repositories/7 --silent') "An existing App was not installed: $($result.Output)"
     $checks++
 
     # -WhatIf changes nothing.
