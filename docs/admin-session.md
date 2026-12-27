@@ -26,7 +26,7 @@ From the repository the session belongs to:
 | `LabelPrefix` | Lowercase letters, digits and hyphens. `{label}` is this followed by 12 random lowercase letters and digits, so the address cannot be guessed |
 | `BaseUrl` | Required. The session's address, usually built from `{label}`. Available as `{baseUrl}` |
 | `Prepare` | Optional. `Command` and `WorkingDirectory` as for `Open`, run first, before any variable is read and before anything opens. It takes no placeholders. For something like `tofu init`, whose staleness would fail both the open and the close. If it fails nothing was opened, so nothing is closed |
-| `Open` | Required. `Command`: the program and its arguments, as a list. Optional `WorkingDirectory` |
+| `Open` | Required. `Command`: the program and its arguments, as a list. Optional `WorkingDirectory`. Optional `Verify`: `Url` (`{baseUrl}`), `Attempts` (20) and `DelaySeconds` (15), for [the wait](#waiting-for-the-address) before the first step |
 | `Close` | Required. Same as `Open`. Optional `Verify`: `Url`, `Attempts` (3) and `DelaySeconds` (5). The session counts as closed when that address fails or answers 400 or above |
 | `Variables` | Values the steps need, by name. Each is a `Command` (its trimmed output), or any of `Env`, `File`, `Value` and `Prompt`, where the first that answers wins in that order. `Env` is a User or process environment variable, `File` a file whose trimmed contents are the value, `Value` a default and `Prompt` a masked question. A value is a secret unless it is only a `Value`, or `"Secret": false` |
 | `Environment` | Environment variables set for the steps, and put back afterwards. Values may use placeholders |
@@ -40,22 +40,30 @@ A step is one of:
 
 `{name}` in a string is the value of that variable. `{label}` and `{baseUrl}` always exist, a `Save` defines its variable for the steps after it, and `{{` and `}}` are literal braces.
 
+## Waiting for the Address
+
+A new route and its DNS name take a moment to work after `Open` ends, so the run waits before the first step. It pauses `DelaySeconds`, sends a `GET` to `Open.Verify.Url` without following a redirect, and repeats until the answer is below 400. After `Attempts` checks it gives up, says what the last one gave, and closes the session. With the defaults the pauses add up to five minutes; a check that gets no answer at all can add 15 seconds.
+
+The pause comes before the first check too. A name looked up before it exists gets a "no such name" answer, which Windows or the resolver behind it can remember for minutes. Point `Url` at a path that answers below 400 when the address itself does not.
+
 ## What It Checks, and When
 
 Before anything opens: the file's shape, that every `{name}` is defined before the place that uses it, that each script and folder exists and each program is on `PATH`, that each variable has a source that can answer, and that each `SetJson` file exists. A mistake stops the run with nothing changed.
 
-Then it reads the variables, opens the session, runs the steps, and closes. Close runs even when a step failed. If it cannot confirm the session closed, the run fails loudly and prints the command to close it by hand.
+Then it reads the variables, opens the session, waits for its address, runs the steps, and closes. Close runs even when a step failed or you press Ctrl+C. If it cannot confirm the session closed, the run fails loudly and prints the command to close it by hand.
+
+A second Ctrl+C stops the close itself, and closing the terminal window or ending the process stops everything. Close the session by hand then.
 
 ## Secrets
 
 A secret's value is never printed, never part of an error message and never needs to be on a command line:
 
 - Output of a command passes through a mask, so a tool that echoes a secret shows `***`.
-- A failed request names the method, the address and the status, never the body.
+- A failed request names the method, the address and the status, or why there was no answer. It never shows the body, and masks secrets in the reason.
 - Prefer `Environment` over an argument for handing a secret to a tool: an argument is visible in the process list.
 
 A `Command` variable's standard error is discarded, so a tool cannot leak through it either. Keep the files a `File` names, and any var-file a `SetJson` writes, outside the repository.
 
 ## Checks
 
-`tests/Test-AdminSession.ps1` runs a full session against stub commands and a local HTTP server: the label, the order, the environment, a request chain into a var-file, masking, a failed step that still closes, a close that fails or does not take effect, and the refusals above. CI runs it.
+`tests/Test-AdminSession.ps1` runs a full session against stub commands and a local HTTP server: the label, the order, the wait for the address, the environment, a request chain into a var-file, masking, a failed or interrupted step that still closes, a close that fails or does not take effect, and the refusals above. CI runs it.

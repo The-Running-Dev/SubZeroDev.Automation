@@ -44,6 +44,7 @@ if ($env:CLOSE_FAILS -eq '1' -and $Action -eq 'close') { exit 3 }
 param([string]$Mode, [string]$Argument)
 Add-Content -LiteralPath (Join-Path $env:SESSION_LOG 'calls.txt') -Value "step $Mode in $((Get-Location).Path | Split-Path -Leaf) KC=$env:STEP_BASE_URL"
 if ($Mode -eq 'echo') { Write-Output "the password is $Argument"; exit 0 }
+if ($Mode -eq 'wait') { Set-Content -LiteralPath (Join-Path $env:SESSION_LOG 'waiting') -Value 'x'; Start-Sleep -Seconds 60 }
 if ($Mode -eq 'fail') { Write-Output 'step failed on purpose'; exit 9 }
 '@
     Set-Content -LiteralPath (Join-Path $repository 'tools' 'password.ps1') -Value "Write-Output '$secretPassword'"
@@ -51,8 +52,8 @@ if ($Mode -eq 'fail') { Write-Output 'step failed on purpose'; exit 9 }
     $repository
 }
 
-# The fake service: /s/<label> answers 200 while the marker holds that label; /token, /clients and /secret/<id>
-# answer a bearer-token flow like Keycloak's admin API.
+# The fake service: /s/<label> answers 200 while the marker holds that label, after one 503 when a 'late' file
+# asks for it; /moved redirects; /token, /clients and /secret/<id> answer a bearer-token flow like Keycloak's admin API.
 $port = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $port.Start(); $portNumber = $port.LocalEndpoint.Port; $port.Stop()
 $listener = [Net.HttpListener]::new()
@@ -69,7 +70,10 @@ $null = $server.AddScript({
             if ($path -like '/s/*') {
                 $marker = Join-Path $env:SESSION_LOG 'open'
                 if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $path.Substring(3))) { $status = 200 }
+                $late = Join-Path $env:SESSION_LOG 'late'
+                if ($status -eq 200 -and (Test-Path $late)) { Remove-Item -LiteralPath $late; $status = 503 }
             }
+            elseif ($path -eq '/moved') { $status = 302; $response.RedirectLocation = '/elsewhere' }
             elseif ($path -eq '/token' -and $request.HttpMethod -eq 'POST') {
                 $form = [IO.StreamReader]::new($request.InputStream).ReadToEnd()
                 if ($form -like '*password=made-up-password-*') { $status = 200; $body = "{`"access_token`":`"$token`"}" } else { $status = 401 }
@@ -91,7 +95,7 @@ function Write-Config([string]$Repository, [hashtable]$Overrides = @{}, [scriptb
         Name          = 'Test session'
         LabelPrefix   = 'test-'
         BaseUrl       = "http://127.0.0.1:$portNumber/s/{label}"
-        Open          = @{ Command = @('./tools/session.ps1', 'open', '{label}') }
+        Open          = @{ Command = @('./tools/session.ps1', 'open', '{label}'); Verify = @{ DelaySeconds = 0 } }
         Close         = @{ Command = @('./tools/session.ps1', 'close', '{label}'); Verify = @{ Url = '{baseUrl}'; Attempts = 2; DelaySeconds = 0 } }
         Variables     = [ordered]@{
             adminPassword = @{ Command = @('./tools/password.ps1') }
@@ -189,6 +193,52 @@ try {
     $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
     $run = Invoke-Session $repository
     Assert ($run.ExitCode -ne 0 -and $run.Output -like '*still answers after 2 checks*') "An open session was reported closed: $($run.Output)"
+
+    # Ctrl+C stops the pipeline, as Stop() does here; the session is closed all the same.
+    $repository = New-Repository
+    $null = Write-Config $repository -Edit { param($c) $c.Steps = @(@{ Name = 'Wait'; Run = @('./tools/step.ps1', 'wait') }) }
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $interrupted = [powershell]::Create()
+    $null = $interrupted.AddScript('param($repository, $script) Set-Location -LiteralPath $repository; & $script').AddArgument($repository).AddArgument($script)
+    $running = $interrupted.BeginInvoke()
+    $waiting = Join-Path $env:SESSION_LOG 'waiting'
+    for ($i = 0; $i -lt 150 -and -not (Test-Path $waiting) -and -not $running.IsCompleted; $i++) { Start-Sleep -Milliseconds 200 }
+    # Do not read $interrupted.Streams before Stop(): enumerating one waits for the run to end.
+    Assert (Test-Path $waiting) 'The interrupted case never reached its step.'
+    $interrupted.Stop()
+    $interrupted.Dispose()
+    Assert (@(Get-Content (Join-Path $env:SESSION_LOG 'calls.txt'))[-1] -like 'session close *') 'An interrupted run did not close the session.'
+
+    # The first step waits for the new address to answer, and a wait that runs out runs no step and closes.
+    $repository = New-Repository
+    $null = Write-Config $repository
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $late = Join-Path $repository 'log' 'late'
+    Set-Content -LiteralPath $late -Value 'x'
+    $run = Invoke-Session $repository
+    Assert ($run.ExitCode -eq 0 -and -not (Test-Path $late)) "An address that answers late failed the run: $($run.Output)"
+    $repository = New-Repository
+    $null = Write-Config $repository -Edit { param($c) $c.Open.Verify = @{ Url = '{baseUrl}/nothing-here/{label}'; Attempts = 2; DelaySeconds = 0 } }
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $run = Invoke-Session $repository
+    Assert ($run.ExitCode -ne 0 -and $run.Output -like '*did not answer after 2 checks*HTTP 404*') "A wait that ran out did not report as expected: $($run.Output)"
+    Assert ($run.Calls.Count -eq 2 -and $run.Calls[-1] -like 'session close *') "A wait that ran out ran a step or did not close: $($run.Calls -join '; ')"
+
+    # A redirect is an answer below 400, so an address that redirects is not closed.
+    $repository = New-Repository
+    $null = Write-Config $repository -Edit { param($c) $c.Close.Verify.Url = "http://127.0.0.1:$portNumber/moved" }
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $run = Invoke-Session $repository
+    Assert ($run.ExitCode -ne 0 -and $run.Output -like '*still answers after 2 checks*') "A redirecting address was reported closed: $($run.Output)"
+
+    # A request that gets no answer says why.
+    $unused = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $unused.Start(); $unusedPort = $unused.LocalEndpoint.Port; $unused.Stop()
+    $repository = New-Repository
+    $null = Write-Config $repository -Edit { param($c) $c.Steps = @(@{ Name = 'Unreachable'; Request = @{ Url = "http://127.0.0.1:$unusedPort/token" } }) }
+    $env:SESSION_LOG = (New-Item -ItemType Directory -Force (Join-Path $repository 'log')).FullName
+    $run = Invoke-Session $repository
+    Assert ($run.ExitCode -ne 0 -and $run.Output -like "*/token failed: *127.0.0.1:$unusedPort*") "A refused connection was not explained: $($run.Output)"
 
     # A rejected request names the status and never a value.
     $repository = New-Repository

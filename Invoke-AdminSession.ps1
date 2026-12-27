@@ -12,7 +12,8 @@ Run it from the repository the session belongs to. The file (by default .github/
   cannot fail the open and the close alike. It runs first, takes no placeholders, and if it fails nothing
   was opened, so nothing is closed.
 - Open and Close: the commands that open and close the session. Open gets a fresh, unguessable {label}
-  (LabelPrefix and 12 random lowercase letters and digits). Close runs in a `finally`, so a failed step still
+  (LabelPrefix and 12 random lowercase letters and digits). Before the first step, the run waits until
+  Open.Verify.Url ({baseUrl}) answers below 400. Close runs in a `finally`, so a failed step or Ctrl+C still
   closes the session; Close.Verify then checks that the session's address no longer answers.
 - Variables: values the steps need, each from the output of a Command, or the first of these that answers:
   an Env (User, then process, environment variable), a File (its trimmed contents), a Value (a default) and
@@ -27,7 +28,7 @@ Run it from the repository the session belongs to. The file (by default .github/
 {name} in a string is the value of a variable, {label} and {baseUrl} are always defined, and {{ and }} are
 literal braces. Every file, folder, program, variable and placeholder is checked before the session opens, so
 a mistake changes nothing. A secret's value never appears on screen, in an error message or on a command line:
-command output is masked, and a Request failure names the status only.
+command output is masked, and a Request failure names the status, or why there was no answer.
 
 -WhatIf runs those checks and lists what would run, and opens nothing.
 
@@ -61,6 +62,7 @@ if ($problems) { throw "$path cannot run:`n  - $($problems -join "`n  - ")" }
 $list = @()
 if ($config.Prepare) { $list += "Prepare ($($config.Prepare.Command -join ' '))" }
 $list += "Open the session ($($config.Open.Command -join ' '))"
+$list += "Wait for $($config.Open.Verify.Url) to answer"
 $list += $config.Steps | ForEach-Object { "$($_.Name) ($($_.Kind))" }
 $list += "Close the session ($($config.Close.Command -join ' ')), and check that it is closed"
 if (-not $PSCmdlet.ShouldProcess($config.Name, "Open, run $($config.Steps.Count) steps, close")) {
@@ -97,10 +99,15 @@ foreach ($step in $config.Steps | Where-Object { $_.Kind -eq 'SetJson' }) {
 $saved = @{}
 $failure = $null
 $opened = $false
+$finished = $false
 Write-Host "$($config.Name): opening $($values['baseUrl'])"
 try {
     $opened = $true
     Invoke-CommandStep (Expand-Command $config.Open.Command) (Get-Folder $config.Open.WorkingDirectory) $root $secrets
+    $wait = $config.Open.Verify
+    $address = Expand-Placeholder $wait.Url $values
+    Write-Host "  waiting for $(Protect-Output $address $secrets) to answer"
+    Wait-AddressOpen $address $wait.Attempts $wait.DelaySeconds $secrets
     foreach ($name in $config.Environment.Keys) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         [Environment]::SetEnvironmentVariable($name, (Expand-Placeholder $config.Environment[$name] $values), 'Process')
@@ -113,7 +120,7 @@ try {
             'Run' { Invoke-CommandStep (Expand-Command $step.Command) (Get-Folder $step.WorkingDirectory) $root $secrets }
             'Request' {
                 $saveVariable = $step.Request.Save
-                $answer = Invoke-RequestStep $step.Request $values
+                $answer = Invoke-RequestStep $step.Request $values $secrets
                 if ($saveVariable) {
                     $values[$saveVariable.Variable] = $answer
                     if ($saveVariable.Secret) { $secrets.Add($answer) }
@@ -127,34 +134,37 @@ try {
             }
         }
     }
+    $finished = $true
 }
-catch { $failure = $_ }
+catch { $failure = $_; $finished = $true }
 finally {
+    # Everything from here on is in the finally, so Ctrl+C, which skips what follows it, still closes.
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
-}
-
-if ($opened) {
-    Write-Host "$($config.Name): closing"
-    $closeProblem = $null
-    try {
-        Invoke-CommandStep (Expand-Command $config.Close.Command) (Get-Folder $config.Close.WorkingDirectory) $root $secrets
-        $verify = $config.Close.Verify
-        if ($verify) {
-            $address = Expand-Placeholder $verify.Url $values
-            $closed = $false
-            for ($attempt = 1; $attempt -le $verify.Attempts -and -not $closed; $attempt++) {
-                if ($attempt -gt 1) { Start-Sleep -Seconds $verify.DelaySeconds }
-                $closed = Test-AddressClosed $address
+    if ($opened) {
+        Write-Host "$($config.Name): closing$($finished ? '' : ' after an interruption. Do not press Ctrl+C again')"
+        $closeProblem = $null
+        try {
+            Invoke-CommandStep (Expand-Command $config.Close.Command) (Get-Folder $config.Close.WorkingDirectory) $root $secrets
+            $verify = $config.Close.Verify
+            if ($verify) {
+                $address = Expand-Placeholder $verify.Url $values
+                $closed = $false
+                for ($attempt = 1; $attempt -le $verify.Attempts -and -not $closed; $attempt++) {
+                    if ($attempt -gt 1) { Start-Sleep -Seconds $verify.DelaySeconds }
+                    $closed = Test-AddressClosed $address
+                }
+                if (-not $closed) { throw "$address still answers after $($verify.Attempts) checks." }
+                Write-Host "  $address no longer answers"
             }
-            if (-not $closed) { throw "$address still answers after $($verify.Attempts) checks." }
-            Write-Host "  $address no longer answers"
         }
-    }
-    catch { $closeProblem = $_.Exception.Message }
-    if ($closeProblem) {
-        $message = "The session is NOT confirmed closed: $closeProblem Close it by hand: $($config.Close.Command -join ' ')"
-        if ($failure) { $message += "`nThe run also failed: $($failure.Exception.Message)" }
-        throw $message
+        catch { $closeProblem = $_.Exception.Message }
+        if ($closeProblem) {
+            $message = "The session is NOT confirmed closed: $closeProblem Close it by hand: $($config.Close.Command -join ' ')"
+            if ($failure) { $message += "`nThe run also failed: $($failure.Exception.Message)" }
+            # An interrupted run drops what a finally throws, so say it here as well.
+            if (-not $finished) { Write-Warning $message }
+            throw $message
+        }
     }
 }
 if ($failure) { throw "$($config.Name) failed, and the session was closed. $($failure.Exception.Message)" }
