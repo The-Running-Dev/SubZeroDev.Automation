@@ -67,13 +67,20 @@ function Read-AdminSessionFile([string]$Path) {
         $entry = [ordered]@{ Command = (Get-CommandList $block['Command'] "${Path}: $phase.Command"); WorkingDirectory = (Get-Setting $block 'WorkingDirectory' $Path); Verify = $null }
         $verify = Get-OptionalObject $block 'Verify' $adminSessionVerifyFields "${Path}: $phase"
         if ($verify) {
-            if ($phase -ne 'Close') { throw "${Path}: only Close takes Verify." }
+            if ($phase -eq 'Prepare') { throw "${Path}: only Open and Close take Verify." }
+        }
+        # Open is always waited for, so it has these settings with or without a Verify of its own.
+        if ($phase -eq 'Open' -or $verify) {
+            $verify ??= @{}
             $entry.Verify = [ordered]@{
                 Url          = Get-Setting $verify 'Url' $Path
-                Attempts     = (Get-Setting $verify 'Attempts' $Path -Type Integer -Minimum 1 -Maximum 20) ?? 3
-                DelaySeconds = (Get-Setting $verify 'DelaySeconds' $Path -Type Integer -Minimum 0 -Maximum 120) ?? 5
+                Attempts     = (Get-Setting $verify 'Attempts' $Path -Type Integer -Minimum 1 -Maximum 20) ?? ($phase -eq 'Open' ? 20 : 3)
+                DelaySeconds = (Get-Setting $verify 'DelaySeconds' $Path -Type Integer -Minimum 0 -Maximum 120) ?? ($phase -eq 'Open' ? 15 : 5)
             }
-            if (-not $entry.Verify.Url) { throw "${Path}: Close.Verify needs a Url." }
+            if (-not $entry.Verify.Url) {
+                if ($phase -eq 'Close') { throw "${Path}: Close.Verify needs a Url." }
+                $entry.Verify.Url = '{baseUrl}'
+            }
         }
         $config[$phase] = $entry
     }
@@ -158,7 +165,7 @@ function Read-AdminSessionFile([string]$Path) {
     $texts = @{
         BaseUrl = @($config.BaseUrl)
         Prepare = @($(if ($config.Prepare) { $config.Prepare.Command }))
-        Open    = @($config.Open.Command)
+        Open    = @($config.Open.Command + $config.Open.Verify.Url)
         Close   = @($config.Close.Command + $(if ($config.Close.Verify) { $config.Close.Verify.Url }))
     }
     foreach ($phase in $texts.Keys) {
@@ -328,7 +335,7 @@ function Get-ResponseValue($Response, [string]$Path) {
 }
 
 # Sends one request. The response body is never printed; only the one value Save names is kept.
-function Invoke-RequestStep($Request, [Collections.IDictionary]$Values) {
+function Invoke-RequestStep($Request, [Collections.IDictionary]$Values, [string[]]$Secrets) {
     $parameters = @{ Method = $Request.Method; Uri = (Expand-Placeholder $Request.Url $Values) }
     if ($Request.Headers) {
         $parameters.Headers = @{}
@@ -346,8 +353,11 @@ function Invoke-RequestStep($Request, [Collections.IDictionary]$Values) {
     }
     try { $response = Invoke-RestMethod @parameters }
     catch {
-        $status = $_.Exception.Response ? [int]$_.Exception.Response.StatusCode : $null
-        throw "$($Request.Method) $($Request.Url) failed$($status ? " with HTTP $status" : '')."
+        # Only an answer has a Response. A connection, name or certificate failure has just its message.
+        $reason = $_.Exception -is [Microsoft.PowerShell.Commands.HttpResponseException] ?
+            " with HTTP $([int]$_.Exception.Response.StatusCode)." :
+            ": $(Protect-Output (Get-FailureReason $_) $Secrets)"
+        throw "$($Request.Method) $($Request.Url) failed$reason"
     }
     if (-not $Request.Save) { return $null }
     try { Get-ResponseValue $response $Request.Save.Path }
@@ -370,9 +380,37 @@ function New-SessionLabel([string]$Prefix) {
     $Prefix + -join (1..12 | ForEach-Object { $alphabet[[Security.Cryptography.RandomNumberGenerator]::GetInt32($alphabet.Length)] })
 }
 
-# $true when the address no longer answers with a success, which is what a closed session looks like.
+# Why a request got no answer: the message, and the cause under it when that says more.
+function Get-FailureReason([Management.Automation.ErrorRecord]$Failure) {
+    $message = $Failure.Exception.Message
+    $cause = $Failure.Exception.GetBaseException().Message
+    if (-not $message.Contains($cause)) { $message += " $cause" }
+    $message
+}
+
+# The status the address answers with, a redirect included; throws when there is no answer. Not following a
+# redirect is an error of its own to Invoke-WebRequest, which would hide the answer unless silenced.
+function Get-AddressStatus([string]$Url, [string]$Method) {
+    [int](Invoke-WebRequest -Uri $Url -Method $Method -TimeoutSec 15 -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction SilentlyContinue).StatusCode
+}
+
+# Waits until the new address answers below 400. The pause comes before every check, the first one too: a name
+# looked up before it exists can be remembered as missing for minutes.
+function Wait-AddressOpen([string]$Url, [int]$Attempts, [int]$DelaySeconds, [string[]]$Secrets) {
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        Start-Sleep -Seconds $DelaySeconds
+        try {
+            $status = Get-AddressStatus $Url 'Get'
+            if ($status -lt 400) { return }
+            $last = "HTTP $status"
+        }
+        catch { $last = Get-FailureReason $_ }
+    }
+    throw (Protect-Output "$Url did not answer after $Attempts checks. The last one gave: $last" $Secrets)
+}
+
+# $true when the address fails or answers 400 or above, which is what a closed session looks like.
 function Test-AddressClosed([string]$Url) {
-    try { $response = Invoke-WebRequest -Uri $Url -Method Head -TimeoutSec 15 -MaximumRedirection 0 -SkipHttpErrorCheck }
-    catch { return $true }
-    $response.StatusCode -ge 400
+    try { (Get-AddressStatus $Url 'Head') -ge 400 }
+    catch { $true }
 }
