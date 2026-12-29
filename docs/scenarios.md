@@ -6,7 +6,7 @@ Put `windows-vm.json` at the app repository root and invoke the shared runner fr
 
 ## Scenario Fields
 
-An unknown top-level field is an error. Field names are case-sensitive.
+An unknown top-level field is an error. Top-level field names are case-sensitive.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -190,8 +190,8 @@ See [the desktop helpers](../guest/Desktop.ps1) for `Wait-AppWindow`, `Find-AppC
 
 | App | Keep in the app repository |
 |---|---|
-| Cleaner | Machine-wide and per-user MSI scenarios, expected prompt sequences, banner and cleanup assertions |
-| HollowMoon | Installer or portable bundle, a smoke launch check, an upgrade from the previous release, and game-specific assertions |
-| FileManager | Baseline and candidate packages, clean-install and upgrade scenarios, and service recovery and persistence checks |
+| A desktop utility | Machine-wide and per-user MSI scenarios, expected prompt sequences, banner and cleanup assertions |
+| A game | Installer or portable bundle, a smoke launch check, an upgrade from the previous release, and game-specific assertions |
+| An app with a service | Baseline and candidate packages, clean-install and upgrade scenarios, and service recovery and persistence checks |
 
 Use the [included smoke scenario](../examples/windows-vm.json) to qualify a fixture before introducing app-specific steps.

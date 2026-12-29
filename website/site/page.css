@@ -1,0 +1,68 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f4f7f8, #0e1316);
+  --panel: light-dark(#ffffff, #161d21);
+  --line: light-dark(#cbd7db, #2b363c);
+  --text: light-dark(#35444a, #bcc8cd);
+  --bright: light-dark(#101a1f, #eef4f6);
+  --accent: light-dark(#0b6a73, #5ed3dc);
+  --warn: light-dark(#a1260d, #ff9b85);
+  --mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 1.0625rem/1.65 system-ui, "Segoe UI", sans-serif; }
+a { color: var(--accent); }
+h1, h2, h3, .mark { color: var(--bright); line-height: 1.2; }
+h1 { font-size: clamp(2.2rem, 5vw, 3.4rem); margin: 0 0 .6em; letter-spacing: -.025em; font-weight: 800; }
+h2 { font-size: clamp(1.45rem, 3.5vw, 1.95rem); margin: 0 0 .9em; letter-spacing: -.015em; font-weight: 750; }
+h3 { font-size: 1.05rem; margin: 0 0 .4em; }
+code { font-family: var(--mono); font-size: .9em; overflow-wrap: anywhere; }
+.bar, main, footer { width: min(68rem, 100% - 2.5rem); margin-inline: auto; }
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem 1.4rem; padding: 1.1rem 0; border-bottom: 3px solid var(--bright); }
+.mark { display: inline-flex; align-items: center; gap: .6rem; font-weight: 700; font-size: 1.1rem; overflow-wrap: anywhere; }
+nav { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; }
+nav a { text-decoration: none; font-weight: 600; }
+section { padding: 3.2rem 0; border-bottom: 1px solid var(--line); }
+.hero { display: grid; gap: 2.5rem; align-items: center; grid-template-columns: repeat(auto-fit, minmax(min(25rem, 100%), 1fr)); }
+.hero > * { min-width: 0; }
+.eyebrow { display: inline-block; border: 1px solid var(--warn); color: var(--warn); border-radius: 99rem; font: 600 .8rem/1.4 var(--mono); padding: .25rem .8rem; margin: 0 0 1.2rem; }
+.lead { font-size: 1.18rem; }
+.intro { max-width: 48rem; margin: -.6rem 0 1.8rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 1.4rem; align-items: center; margin: 2rem 0 0; }
+.button { background: var(--accent); color: var(--page); padding: .7rem 1.5rem; border-radius: 99rem; text-decoration: none; font-weight: 700; }
+pre { margin: 0; overflow-x: auto; background: #101a1f; color: #dbe7ea; border: 1px solid var(--line); border-radius: .6rem; padding: 1.1rem 1.3rem; font: .82rem/1.7 var(--mono); }
+pre code { font-size: inherit; overflow-wrap: normal; }
+pre b { color: #5ed3dc; font-weight: 600; }
+pre i { color: #93a6ad; font-style: normal; }
+figure { margin: 0; }
+figcaption { font-size: .9rem; margin-top: .6rem; }
+.columns { display: grid; gap: 1.2rem; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); }
+.columns > div { background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; padding: 1.2rem 1.3rem; }
+.columns p { margin: 0; }
+.steps { list-style: none; counter-reset: step; margin: 0; padding: 0; max-width: 52rem; }
+.steps li { counter-increment: step; position: relative; padding: 0 0 1.4rem 3.2rem; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 2.1rem; height: 2.1rem; border-radius: 50%; border: 2px solid var(--accent); color: var(--accent); display: grid; place-items: center; font: 700 .9rem var(--mono); }
+.steps li:not(:last-child)::after { content: ""; position: absolute; left: calc(1.05rem - 1px); top: 2.4rem; bottom: .3rem; border-left: 2px solid var(--line); }
+.steps h3 { padding-top: .35rem; }
+.steps p { margin: 0; }
+.warnings { border-left: .35rem solid var(--warn); padding-left: 1.4rem; max-width: 54rem; }
+.warnings ul { margin: 0; padding-left: 1.2rem; }
+.warnings li { margin-bottom: .8rem; }
+.warnings li::marker { color: var(--warn); }
+.warnings strong { color: var(--bright); }
+table { width: 100%; border-collapse: collapse; margin: 0 0 1.4rem; }
+th, td { text-align: left; vertical-align: top; padding: .6rem 1rem .6rem 0; border-bottom: 1px solid var(--line); }
+th { color: var(--bright); font-weight: 700; font-size: .9rem; }
+.edges { margin: 0; padding-left: 1.2rem; max-width: 54rem; }
+.edges li { margin-bottom: .5rem; }
+.edges li::marker { color: var(--accent); }
+section > pre { max-width: 54rem; }
+section > pre + p { margin-top: 1.4rem; }
+section > p + pre { margin-top: 1.4rem; }
+footer { padding: 2rem 0 3rem; font-size: .95rem; }
+/* On a phone each table row becomes a short stack. */
+@media (max-width: 34rem) {
+  thead { display: none; }
+  tbody, tr, th, td { display: block; }
+  td:first-child { border: 0; padding-bottom: 0; }
+}

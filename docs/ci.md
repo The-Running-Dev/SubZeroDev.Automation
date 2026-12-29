@@ -44,4 +44,4 @@ jobs:
 
 Pin the reusable workflow reference and `runner_ref` to the same tested commit when you need repeatability. `main` is suitable for iterating on the shared runner. [GitHub reusable workflow syntax](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
 
-The job summary shows the run verdict, the failure phase, and the failed step when available. Download the `vm-evidence-...` artifact for the collected archive and manifest. Input packages stay out of that artifact.
+The job summary shows the run verdict, the failure phase, and the failed step when available. Download the `vm-evidence-...` artifact for the collected archive and manifest. Input packages stay out of that artifact. The evidence can include screenshots, account names, the VM name and process command lines. The workflow keeps the artifact for 90 days, and on a public repository other signed-in GitHub users can download it.

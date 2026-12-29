@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-An app repository whose settings workflow runs OpenTofu in CI (SubZeroDev.Adventures' `.github/workflows/settings.yml` is the first) reads its credentials from secrets on an `infrastructure` environment. Most of them are the same for every app: the Cloudflare token, the R2 state bucket, the state passphrase, the Portainer key, the Cloudflare Access service token and the Infra dispatch GitHub App. `Initialize-SettingsDeploy.ps1` sets those on one or more repositories from your User environment variables, so they are not pasted into GitHub's settings page each time a deployment moves to CI.
+An app repository whose settings workflow runs OpenTofu in CI reads its credentials from secrets on an `infrastructure` environment. Most of them are the same for every app: the Cloudflare token, the R2 state bucket, the state passphrase, the Portainer key, the Cloudflare Access service token and the Infra dispatch GitHub App. `Initialize-SettingsDeploy.ps1` sets those on one or more repositories from your User environment variables, so they are not pasted into GitHub's settings page each time a deployment moves to CI.
 
 Every app deploys through the Infra dispatch GitHub App. The workflow mints its one-hour GitHub tokens from it with `DISPATCH_APP_CLIENT_ID` and `DISPATCH_APP_PRIVATE_KEY`, so no personal token is stored. The App must also be installed on the repository, with the permissions the app's deploy README lists; that is done on GitHub.
 
@@ -34,19 +34,19 @@ A variable missing from the User scope is read from the current process, so one 
 See what would change, without changing anything:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-SettingsDeploy.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures -WhatIf
+& ../SubZeroDev.Automation/Initialize-SettingsDeploy.ps1 -Repository Octo-Org/Sample.App -WhatIf
 ```
 
 Set every secret on several repositories:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-SettingsDeploy.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures, The-Running-Dev/SubZeroDev.Dashboard
+& ../SubZeroDev.Automation/Initialize-SettingsDeploy.ps1 -Repository Octo-Org/Sample.App, Octo-Org/Second.App
 ```
 
 Rotate one credential: change its User variable, then:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-SettingsDeploy.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures -Name CLOUDFLARE_API_TOKEN
+& ../SubZeroDev.Automation/Initialize-SettingsDeploy.ps1 -Repository Octo-Org/Sample.App -Name CLOUDFLARE_API_TOKEN
 ```
 
 | Parameter | Default | Meaning |
