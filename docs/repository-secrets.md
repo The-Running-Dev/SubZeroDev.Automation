@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC and not only in GitHub, where a secret can be written but never read back. The repository lists the secrets it needs in `.github/secrets.json`. Each one's value is entered once in Bitwarden, from any device, under the same name after the repository's prefix: `ADVENTURES_DB_PASSWORD` for Adventures' `DB_PASSWORD`. `Sync-RepositorySecrets.ps1` checks the list against the store and copies the secrets that must be GitHub secrets into the repository. The repository's settings workflow reads the rest from the store itself.
+An app repository's secrets are kept in Bitwarden Secrets Manager, not on a PC and not only in GitHub, where a secret can be written but never read back. The repository lists the secrets it needs in `.github/secrets.json`. Each one's value is entered once in Bitwarden, from any device, under the same name after the repository's prefix: `SAMPLE_APP_DB_PASSWORD` for Sample.App's `DB_PASSWORD`. `Sync-RepositorySecrets.ps1` checks the list against the store and copies the secrets that must be GitHub secrets into the repository. The repository's settings workflow reads the rest from the store itself.
 
 ## What Stays Manual
 
@@ -18,12 +18,12 @@ A value that is only random needs none of this. Let OpenTofu generate it (`rando
 
 Once:
 
-1. In Bitwarden Secrets Manager, create the project `SubZeroDev`.
+1. In Bitwarden Secrets Manager, create the project `MyApps`.
 2. Create a machine account, give it **Can read** on that project and nothing else, and create an access token for it. Copy the token once and keep it until you run the script. Bitwarden never shows it again.
 
 For each repository:
 
-1. Add each secret the manifest lists to the project. Name it `Store.Prefix` followed by the manifest's `Name`, such as `ADVENTURES_INVITE_REQUESTS_DISCORD_WEBHOOK`, and paste the value.
+1. Add each secret the manifest lists to the project. Name it `Store.Prefix` followed by the manifest's `Name`, such as `SAMPLE_APP_INVITE_REQUESTS_DISCORD_WEBHOOK`, and paste the value.
 2. Run the script with `-SetToken` (below). It asks for the token, or reads `BWS_ACCESS_TOKEN`.
 
 All repositories share the project and the token, which fits Secrets Manager's free plan (3 projects, 3 machine accounts). The cost is that the token can read every app's secrets, so a token leaked from any one repository exposes them all. On a paid plan, give each repository its own project and machine account, drop `Prefix`, and one leaked token exposes one repository. The script only ever reads the keys with its own prefix.
@@ -40,13 +40,13 @@ All repositories share the project and the token, which fits Secrets Manager's f
 Check the store against the manifest and list what would change, without changing anything:
 
 ```powershell
-& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures -WhatIf
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 -Repository Octo-Org/Sample.App -WhatIf
 ```
 
 The first time, store the token as well, then start the settings workflow:
 
 ```powershell
-& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 -Repository The-Running-Dev/SubZeroDev.Adventures -SetToken -StartWorkflow
+& ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 -Repository Octo-Org/Sample.App -SetToken -StartWorkflow
 ```
 
 | Parameter | Default | Meaning |
@@ -74,7 +74,7 @@ Run one command to sync the secrets and the variables:
 
 ```powershell
 & ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 `
-    -Repository The-Running-Dev/SubZeroDev.com `
+    -Repository Octo-Org/Sample.Web `
     -VariablesPath deploy/contact.variables.local.json `
     -VariablesEnvironment production
 ```
@@ -85,7 +85,7 @@ To sync just variables, add `-VariablesOnly` and omit `-SetToken` and `-StartWor
 
 ## Import Local Credentials Into Bitwarden
 
-Use a Bitwarden machine token with **Can read, write** access to the manifest's project. Give each local environment variable the same name as its secret in `.github/secrets.json`. Process values take precedence over saved Windows user values. For example, from a SubZeroDev.com checkout:
+Use a Bitwarden machine token with **Can read, write** access to the manifest's project. Give each local environment variable the same name as its secret in `.github/secrets.json`. Process values take precedence over saved Windows user values. For example, from the app's checkout:
 
 ```powershell
 $env:BWS_ACCESS_TOKEN = Read-Host 'Bitwarden token with project write access' -MaskInput
@@ -94,7 +94,7 @@ $env:CONTACT_TURNSTILE_SECRET_KEY = Read-Host 'Turnstile secret key' -MaskInput
 $env:CONTACT_INBOX = Read-Host 'Verified inbox address'
 
 & ../SubZeroDev.Automation/Sync-RepositorySecrets.ps1 `
-    -Repository The-Running-Dev/SubZeroDev.com `
+    -Repository Octo-Org/Sample.Web `
     -ImportSecretsFromEnvironment `
     -VariablesPath deploy/contact.variables.local.json `
     -VariablesEnvironment production
@@ -113,8 +113,8 @@ The Bitwarden CLI takes the new value as a process argument on create and edit. 
 | Field | Meaning |
 |---|---|
 | `SchemaVersion` | Required. `1` |
-| `Store.Project` | Required. The Bitwarden project's name, such as `SubZeroDev`. The token must be able to read it |
-| `Store.Prefix` | What this repository's secret names start with in the project, such as `ADVENTURES_`. Upper case, ending in `_`. Keys without it are ignored, so repositories can share a project |
+| `Store.Project` | Required. The Bitwarden project's name, such as `MyApps`. The token must be able to read it |
+| `Store.Prefix` | What this repository's secret names start with in the project, such as `SAMPLE_APP_`. Upper case, ending in `_`. Keys without it are ignored, so repositories can share a project |
 | `Store.ServerUrl` | The Bitwarden server, such as `https://vault.bitwarden.eu` for an EU account. Leave it out for bitwarden.com |
 | `Store.TokenSecret` | The environment secret the token is stored as. `BWS_ACCESS_TOKEN` |
 | `Store.Environment` | The GitHub environment for the token and for `Environment` secrets. `infrastructure` |
@@ -143,4 +143,4 @@ The GitHub sync pipes values on standard input and reports only names. The Bitwa
 
 ## In the Settings Workflow
 
-A repository's settings workflow reads its `Stack` secrets from the same store on every run, with the same manifest and the token `-SetToken` stored. It fails by name when a required one is missing, so a missing secret is found before the plan. SubZeroDev.Adventures' `deploy/README.md`, "Secrets in Bitwarden", shows how. After you change a value in Bitwarden, run the workflow, or let its schedule pick the change up.
+A repository's settings workflow reads its `Stack` secrets from the same store on every run, with the same manifest and the token `-SetToken` stored. It fails by name when a required one is missing, so a missing secret is found before the plan. After you change a value in Bitwarden, run the workflow, or let its schedule pick the change up.

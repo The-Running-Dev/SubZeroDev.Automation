@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-`Initialize-ReleaseKey.ps1` is a one-time maintainer setup for the private keys that release workflows use in CI: a release-tag signing key, an updater package signing key, or a deploy key that lets a release job push to another repository. For each key it creates the key or reuses an existing one, copies it to an offline backup, and stores it as a GitHub Actions secret. Optionally, it adds the public half as a deploy key on another repository, appends it to an `allowed_signers` file, or writes it to a public-key file in the app repository. Re-running it is safe and changes nothing already in place.
+`Initialize-ReleaseKey.ps1` is a one-time maintainer setup for the private keys that release workflows use in CI: a release-tag signing key, an updater package signing key, or a deploy key that lets a release job push to another repository. For each key it creates the key or reuses an existing one, copies it to an offline backup, and stores it as a GitHub Actions secret. Optionally, it adds the public half as a deploy key on another repository, appends it to an `allowed_signers` file, or writes it to a public-key file in the app repository. Re-running it with the same key files is safe: it stores the same values again.
 
 Each app repository lists its keys in `.github/release-keys.json`. The list holds names and paths only, never a key, so it is committed and reviewed like any other file.
 
@@ -135,38 +135,38 @@ A repository secret plus a write deploy key on the distribution repository, back
 }
 ```
 
-Release-tag signing in the `release` environment, with the `allowed_signers` line in the app repository (`SubZeroDev.HollowMoon/.github/release-keys.json`):
+Release-tag signing in the `release` environment, with the `allowed_signers` line in the app repository:
 
 ```json
 {
   "SchemaVersion": 1,
-  "Repository": "AbsoluteZeroDev/SubZeroDev.HollowMoon",
+  "Repository": "Octo-Org/Sample.Game",
   "BackupDirectory": "SKIP",
   "Keys": [
     {
       "SecretName": "RELEASE_SIGNING_KEY",
       "Environment": "release",
-      "KeyPath": "~/.keys/subzerodev.hollowmoon-release-signing",
+      "KeyPath": "~/.keys/sample.game-release-signing",
       "AllowedSignersPath": ".github/allowed_signers"
     }
   ]
 }
 ```
 
-Updater package signing with the public key embedded in the app (`SubZeroDev.HotCorners/.github/release-keys.json`):
+Updater package signing with the public key embedded in the app:
 
 ```json
 {
   "SchemaVersion": 1,
-  "Repository": "AbsoluteZeroDev/SubZeroDev.HotCorners",
+  "Repository": "Octo-Org/Sample.App",
   "BackupDirectory": "SKIP",
   "Keys": [
     {
       "SecretName": "UPDATER_PACKAGE_SIGNING_KEY",
       "Environment": "release",
       "KeyType": "ecdsa-p256",
-      "KeyPath": "~/.keys/hotcorners-package-signing.pem",
-      "PublicKeyPath": "src/SubZeroDev.HotCorners.App/PackageSigningKey.pem"
+      "KeyPath": "~/.keys/sample.app-package-signing.pem",
+      "PublicKeyPath": "src/Sample.App/PackageSigningKey.pem"
     }
   ]
 }
@@ -342,7 +342,7 @@ First release of an app whose keys are not set up yet, backing up to the default
 
 ## Rotate a Key
 
-The script never replaces a stored secret with a new key. To rotate, move the old key file away, delete the secret (`gh secret delete <name> -R <owner/name>`, plus `-e <environment>` for an environment secret), delete the old deploy key and public-key file where used, then run the script again. Keep the old public key in `allowed_signers` so past tags still verify.
+The script never creates a new key while the secret exists, but on every run it writes the file at `KeyPath` to the secret, so a different key at that path replaces the stored one. To rotate, move the old key file away, delete the secret (`gh secret delete <name> -R <owner/name>`, plus `-e <environment>` for an environment secret), delete the old deploy key and public-key file where used, then run the script again. Keep the old public key in `allowed_signers` so past tags still verify.
 
 ## Test the Scripts
 

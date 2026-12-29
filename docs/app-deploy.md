@@ -5,7 +5,7 @@
 `Initialize-AppDeploy.ps1` does an app repository's one-time deployment setup in one command:
 
 ```powershell
-& ../SubZeroDev.Automation/Initialize-AppDeploy.ps1 -Repository AbsoluteZeroDev/SubZeroDev.ProjectAir
+& ../SubZeroDev.Automation/Initialize-AppDeploy.ps1 -Repository Octo-Org/Sample.App
 ```
 
 No checkout of the app is needed. The script reads the repository's default branch and runs what it asks for:

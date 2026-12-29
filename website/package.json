@@ -1,0 +1,22 @@
+{
+  "name": "automation-website",
+  "private": true,
+  "scripts": {
+    "build": "docusaurus build && subzerodev-platform-ui-landing-page build && subzerodev-platform-ui-landing-page merge --docs-output build",
+    "preview": "docusaurus serve"
+  },
+  "dependencies": {
+    "@docusaurus/core": "^3.9.2",
+    "@docusaurus/preset-classic": "^3.9.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "subzerodev-platform-ui-landing-page": "0.5.0"
+  },
+  "browserslist": {
+    "production": [">0.5%", "not dead", "not op_mini all"],
+    "development": ["last 1 chrome version"]
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

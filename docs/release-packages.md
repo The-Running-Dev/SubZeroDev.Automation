@@ -19,7 +19,7 @@ Put `.github/release.json` in the app repository; [examples/release.json](../exa
 | Field | Required | Meaning |
 |---|---|---|
 | `SchemaVersion` | Yes | `1` |
-| `AppId` | Yes | The Velopack package id, such as `SubZeroDev.Cleaner`. Letters, digits, `.`, `_` and `-` |
+| `AppId` | Yes | The Velopack package id, such as `Sample.App`. Letters, digits, `.`, `_` and `-` |
 | `MainExe` | Yes | The executable at the package root that Velopack starts, such as `Launcher.exe` |
 | `ReleaseRepository` | Yes | `owner/name` of the repository the release goes to. `Publish-Release.ps1` refuses any other |
 | `Publish` | Yes | The projects to publish, in order; see below |
@@ -60,7 +60,9 @@ From the app repository's root folder:
 | `-NuGetConfig` | None | A `NuGet.config` for the publish's restore, such as one with a private feed's credentials |
 | `-SkipPublish` | Off | Pack an existing `-PublishDirectory` that an earlier step built |
 
-The installers are named with the version, such as `SubZeroDev.Cleaner-1.2.0-win-stable-Setup.exe`, so a downloaded file says which build it is.
+The installers are named with the version, such as `Sample.App-1.2.0-win-stable-Setup.exe`, so a downloaded file says which build it is.
+
+The packages name their author as `SubZeroDev`. The value is fixed in the script, so change it there for your own apps.
 
 ### Signing
 

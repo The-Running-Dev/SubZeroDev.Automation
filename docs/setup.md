@@ -89,9 +89,9 @@ Run `New-VmFixture.ps1` in an elevated PowerShell 7.6+ shell on the Hyper-V host
 | `-Checkpoint` | `clean`. Name of the initial offline checkpoint |
 | `-SwitchName` | Optional existing Hyper-V virtual switch. Omit for a disconnected fixture |
 | `-MemoryGiB`, `-DiskGiB`, `-Processors` | `8`, `96`, and `4` |
+| `-WhatIf` | Check inputs and show the planned creation without staging the ISO or creating a VM |
 
 Every parameter except `-VMName` and the credentials can come from [vm.defaults.json](vm-defaults.md) instead, and a parameter you pass wins over the file. The table gives the built-in defaults.
-| `-WhatIf` | Check inputs and show the planned creation without staging the ISO or creating a VM |
 
 The builder creates and partitions a fresh VHDX, applies the Windows image, enables Secure Boot and vTPM, and lets Windows process a local-account answer file. It completes both desktop sign-ins, clears the answer file from the guest, and shuts down before taking the checkpoint. `fixture.json` records the ISO hash, image index, and installed Windows build. ISO and first-boot behavior vary by Windows build. If provisioning stops, inspect the fixture and its answer-file copies before reuse or export. The answer file contains disposable guest test passwords until cleanup. [Windows Unattend local accounts](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount)
 
@@ -105,4 +105,4 @@ Start-VM -Name AppFixture01
     -StandardCredential $standard -DisposableVm
 ```
 
-`-VMName`, `-Checkpoint` and `-ResultsDirectory` default to [vm.defaults.json](vm-defaults.md), the same as for the runner, and the qualification hands the values it used to every run. Add `-AppScenario` with one or more app scenario paths to execute actual package checks on the same fixture after qualification. Run Cleaner's machine install and standard-user install as separate scenarios. Each invocation restores the checkpoint, including when a previous run is still in the guest. Use a separate fixture for qualification whenever another test or operator is using a VM.
+`-VMName`, `-Checkpoint` and `-ResultsDirectory` default to [vm.defaults.json](vm-defaults.md), the same as for the runner, and the qualification hands the values it used to every run. Add `-AppScenario` with one or more app scenario paths to execute actual package checks on the same fixture after qualification. Run a machine install and a standard-user install as separate scenarios. Each invocation restores the checkpoint, including when a previous run is still in the guest. Use a separate fixture for qualification whenever another test or operator is using a VM.

@@ -4,3 +4,7 @@
 /upgrades/*/verdict.json
 /upgrades/*/feed/
 /upgrades/*/key/
+/website/node_modules/
+/website/build/
+/website/.docusaurus/
+/website/site/dist/

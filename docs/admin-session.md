@@ -56,11 +56,11 @@ A second Ctrl+C stops the close itself, and closing the terminal window or endin
 
 ## Secrets
 
-A secret's value is never printed, never part of an error message and never needs to be on a command line:
+The session tries to keep a secret's value off the screen and out of error messages. The mask is not a guarantee: it replaces only values of four or more characters, matched literally, one line at a time, so a multi-line value such as a PEM key, or an encoded form of a value, is not masked.
 
 - Output of a command passes through a mask, so a tool that echoes a secret shows `***`.
 - A failed request names the method, the address and the status, or why there was no answer. It never shows the body, and masks secrets in the reason.
-- Prefer `Environment` over an argument for handing a secret to a tool: an argument is visible in the process list.
+- Use `Environment` rather than an argument to hand a secret to a tool: an argument, including a secret expanded into one, is visible in the process list.
 
 A `Command` variable's standard error is discarded, so a tool cannot leak through it either. Keep the files a `File` names, and any var-file a `SetJson` writes, outside the repository.
 

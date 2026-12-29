@@ -1,0 +1,32 @@
+/* The docs use the landing page's accent and type. */
+:root {
+  --ifm-color-primary: #0b6a73;
+  --ifm-color-primary-dark: #0a5f68;
+  --ifm-color-primary-darker: #095a62;
+  --ifm-color-primary-darkest: #084a51;
+  --ifm-color-primary-light: #0c757e;
+  --ifm-color-primary-lighter: #0c7a84;
+  --ifm-color-primary-lightest: #0e8a96;
+  --ifm-background-color: #f4f7f8;
+  --ifm-navbar-background-color: #ffffff;
+}
+[data-theme="dark"] {
+  --ifm-color-primary: #5ed3dc;
+  --ifm-color-primary-dark: #45ccd6;
+  --ifm-color-primary-darker: #39c9d3;
+  --ifm-color-primary-darkest: #29abb4;
+  --ifm-color-primary-light: #77dae2;
+  --ifm-color-primary-lighter: #83dde5;
+  --ifm-color-primary-lightest: #a9e8ed;
+  --ifm-background-color: #0e1316;
+  --ifm-navbar-background-color: #0e1316;
+}
+/* Wide tables scroll inside themselves rather than widening the page. */
+.markdown table {
+  display: block;
+  overflow-x: auto;
+}
+/* Long paths and names in running text wrap on a phone instead of widening the page. */
+.markdown :not(pre) > code {
+  overflow-wrap: anywhere;
+}
