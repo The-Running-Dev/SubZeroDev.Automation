@@ -22,7 +22,10 @@ param(
     # The release settings; defaults to .github/release.json in the current folder.
     [string]$ConfigPath,
     # Check the release folder and stop before calling GitHub.
-    [switch]$ValidateOnly
+    [switch]$ValidateOnly,
+    # The commit the packages were built at. When given, the release tag must already exist there: it is
+    # checked before the draft is made and again before the draft is published, and never made here.
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -44,6 +47,20 @@ Assert-ReleaseAssets $AssetsDirectory $config.AppId $Version $config.PublicKey
 Write-Output "Release assets verified: $($config.AppId) $Version ($channel)."
 if ($ValidateOnly) { return }
 
+function Assert-TagAtCommit([string]$State) {
+    $reference = gh api "repos/$Repository/git/ref/tags/$tag"
+    if ($LASTEXITCODE) { throw "Could not read tag $tag on $Repository. $State" }
+    $target = ($reference | ConvertFrom-Json).object
+    # An annotated tag points at a tag object, which points at the commit.
+    if ($target.type -eq 'tag') {
+        $annotated = gh api "repos/$Repository/git/tags/$($target.sha)"
+        if ($LASTEXITCODE) { throw "Could not read tag $tag on $Repository. $State" }
+        $target = ($annotated | ConvertFrom-Json).object
+    }
+    if ($target.type -ne 'commit' -or $target.sha -ne $ExpectedCommit) { throw "Tag $tag is at $($target.sha), not at $ExpectedCommit. $State" }
+}
+if ($ExpectedCommit) { Assert-TagAtCommit 'Nothing was created.' }
+
 # Refuse to replace an existing release, including an incomplete draft; inspect it manually.
 # Only a definite "not found" allows creation; auth, network and rate-limit failures stop here.
 $existing = gh release view $tag --repo $Repository 2>&1
@@ -51,6 +68,7 @@ if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists on $Repository." }
 if ("$existing" -notmatch 'release not found') { throw "Could not confirm that $tag is absent from ${Repository}: $existing" }
 $argsList = @('release', 'create', $tag, '--repo', $Repository, '--draft', '--title', $tag, '--notes-file', (Join-Path $AssetsDirectory 'RELEASE-NOTES.md'))
 if ($channel -eq 'win-preview') { $argsList += '--prerelease' }
+if ($ExpectedCommit) { $argsList += '--verify-tag' }
 gh @argsList
 if ($LASTEXITCODE) { throw 'Could not create the draft release.' }
 $files = @(Get-ChildItem -LiteralPath $AssetsDirectory -File)
@@ -85,6 +103,7 @@ finally {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }
+if ($ExpectedCommit) { Assert-TagAtCommit 'The release remains a draft.' }
 gh release edit $tag --repo $Repository --draft=false
 if ($LASTEXITCODE) { throw 'Publishing failed; inspect the draft.' }
 Write-Output "Published $tag on $Repository."

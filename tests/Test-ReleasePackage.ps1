@@ -61,6 +61,8 @@ exit 1
 # A gh that appends each call to gh.txt under STUB_LOG and keeps the release's uploads in uploaded\. release
 # view fails with "release not found" unless release-exists (found) or view-error (another failure) exists.
 # The release API reports each upload's digest; no-digest leaves them out and bad-digest corrupts them.
+# The tag API answers with the commit in the tag file, through a tag object when annotated-tag exists, and
+# fails without the file. Once the files are uploaded, the commit in tag-after replaces it (empty: deleted).
 Set-Content -LiteralPath (Join-Path $stubs 'gh.ps1') -Value @'
 $log = $env:STUB_LOG
 $a = @($args)
@@ -77,6 +79,17 @@ if ($a[0] -eq 'release' -and $a[1] -in 'create', 'edit') { exit 0 }
 if ($a[0] -eq 'release' -and $a[1] -eq 'upload') {
     $null = New-Item -ItemType Directory -Force -Path $uploaded
     foreach ($path in $a[5..($a.Count - 1)]) { Copy-Item -LiteralPath $path -Destination $uploaded }
+    exit 0
+}
+if ($a[0] -eq 'api' -and $a[1] -like 'repos/*/git/*') {
+    $file = Join-Path $log 'tag'
+    $after = Join-Path $log 'tag-after'
+    if ((Test-Path -LiteralPath $uploaded) -and (Test-Path -LiteralPath $after)) { $file = $after }
+    $commit = (Test-Path -LiteralPath $file) ? "$(Get-Content -LiteralPath $file)".Trim() : ''
+    if (-not $commit) { 'gh: Not Found (HTTP 404)'; exit 1 }
+    $type = 'commit'
+    if ($a[1] -like 'repos/*/git/ref/tags/*' -and (Test-Path -LiteralPath (Join-Path $log 'annotated-tag'))) { $type = 'tag' }
+    ConvertTo-Json -InputObject @{ object = @{ type = $type; sha = $(($type -eq 'tag') ? ('f' * 40) : $commit) } }
     exit 0
 }
 if ($a[0] -eq 'api' -and $a[1] -like 'repos/*/releases/77') {
@@ -310,6 +323,40 @@ try {
         Assert ($result.ExitCode -ne 0 -and $result.Output -match [regex]::Escape($case.Match)) "Not refused with '$($case.Match)': $($result.Output)"
         Assert (-not ($gh | Where-Object { $_ -like 'release edit*' })) "The publish refused with '$($case.Match)' published the draft."
         if ($case['NoGh']) { Assert (-not $gh) "The publish refused with '$($case.Match)' called gh." }
+        if (-not $case['Draft']) { Assert (-not ($gh | Where-Object { $_ -like 'release create*' })) "The publish refused with '$($case.Match)' created a draft." }
+    }
+    $checks++
+
+    # With -ExpectedCommit the tag must be at that commit before the draft is made and again before it is
+    # published, and the draft may not make it.
+    $commit = 'a' * 40
+    $other = 'b' * 40
+    $expect = @('-Version', '1.2.0-preview.3', '-AssetsDirectory', 'out/assets', '-ExpectedCommit', $commit)
+    foreach ($annotated in $false, $true) {
+        $log = New-Folder 'log'
+        Set-StubFile $log 'tag' $commit
+        if ($annotated) { Set-StubFile $log 'annotated-tag' }
+        $result = Invoke-Script 'Publish-Release.ps1' $log $signedApp $expect
+        $gh = Get-Call $log 'gh'
+        Assert ($result.ExitCode -eq 0 -and $gh[-1] -like 'release edit*--draft=false') "A tag at the expected commit did not publish: $($result.Output)"
+        Assert (@($gh | Where-Object { $_ -like 'release create*--verify-tag*' }).Count -eq 1) "The draft was allowed to make its tag: $gh"
+        Assert ($gh[-2] -like 'api repos/Octo-Org/Sample.App.Releases/git/*') "The tag was not read again just before publishing: $gh"
+    }
+    $checks++
+    $cases = @(
+        @{ Match = 'Could not read tag v1.2.0-preview.3'; Tag = $null }
+        @{ Match = "is at $other, not at $commit. Nothing was created."; Tag = $other }
+        @{ Match = "is at $other, not at $commit. The release remains a draft."; Tag = $commit; After = $other; Draft = $true }
+        @{ Match = 'Could not read tag v1.2.0-preview.3'; Tag = $commit; After = ''; Draft = $true }
+    )
+    foreach ($case in $cases) {
+        $log = New-Folder 'log'
+        if ($case.Tag) { Set-StubFile $log 'tag' $case.Tag }
+        if ($case.ContainsKey('After')) { Set-StubFile $log 'tag-after' $case.After }
+        $result = Invoke-Script 'Publish-Release.ps1' $log $signedApp $expect
+        $gh = Get-Call $log 'gh'
+        Assert ($result.ExitCode -ne 0 -and $result.Output -match [regex]::Escape($case.Match)) "Not refused with '$($case.Match)': $($result.Output)"
+        Assert (-not ($gh | Where-Object { $_ -like 'release edit*' })) "The publish refused with '$($case.Match)' published the draft."
         if (-not $case['Draft']) { Assert (-not ($gh | Where-Object { $_ -like 'release create*' })) "The publish refused with '$($case.Match)' created a draft." }
     }
     $checks++
